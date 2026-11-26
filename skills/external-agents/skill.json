@@ -1,0 +1,6 @@
+{
+  "name": "external-agents",
+  "kind": "per-agent",
+  "targets": ["claude", "codex", "agy"],
+  "host_overlay": "external-agents"
+}

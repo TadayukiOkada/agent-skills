@@ -1,0 +1,16 @@
+{
+  "default_local_model": "local-coder",
+  "local_models": [
+    "local-coder",
+    "local-any",
+    "fast-worker"
+  ],
+  "default_thinking": {
+    "fast-worker": "medium",
+    "*": "off"
+  },
+  "agy_command": "agy",
+  "agy_accounts": [],
+  "default_agy_account": null,
+  "default_timeout": 1200
+}

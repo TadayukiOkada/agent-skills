@@ -1,0 +1,62 @@
+## Model Tiers and Worker Choice
+
+`agentiac` has no cloud quota and keeps data local. Prefer local workers first
+for easy, routine, confidential, and bounded medium work so cloud quota stays
+available for hard reasoning and cross-vendor reviews.
+
+| Tier | Typical task | First choice | Fallback |
+| --- | --- | --- | --- |
+| **Easy** | File summaries/search, mechanical edits, boilerplate, simple tests, log triage, anything confidential | `agentiac` (host-preferred local alias) | Light cloud model only if local gateway is down or task exceeds it |
+| **Medium** | Clear-spec feature or bug fix, moderate review, research question | Host-preferred fast local worker when available; otherwise standard cloud model | Escalate one tier to another vendor |
+| **Hard** | Design decisions, subtle bugs, concurrency/security, large refactors, pre-merge review | High-effort cross-vendor cloud model | Alternate cloud vendor at the same tier |
+| **Very hard** | Hard-tier failures/disagreements, long-lived architecture, high-stakes final review | Top-tier reasoning model | Query **both** external cloud vendors and compare |
+
+Check your host-local configuration (`{{HOST_OVERLAY_DIR}}/host.md`, linked at
+`references/host.md` in `copy` installs; see [host example](references/host.example.md)
+and [protocol reference](references/protocol.md)) for exact local model aliases,
+host claim/task-logging rules, and quota helper commands.
+
+## Data and Safety Rules (Hard)
+
+- Cloud CLIs (`codex`, `claude`, `agy`) send prompts and any files they read to
+  external providers. Never pass credentials, `.env`, `auth.json`, API keys,
+  model weights, detailed evaluation traces, or confidential/local-only files to
+  cloud workers or cloud-backed gateway aliases. Use private local `agentiac`
+  aliases for confidential work.
+- Never pass `--dangerously-skip-permissions`,
+  `--dangerously-bypass-approvals-and-sandbox`,
+  `--dangerously-bypass-hook-trust`, or `danger-full-access`.
+- Workers must never delegate onward, push, open PRs, deploy, claim, warm,
+  reroute, release, restart services, delete, or operate shared hosts.
+- Before letting a cloud worker inspect an untrusted repository, rename/strip
+  `AGENTS.md`, `GEMINI.md`, and `CLAUDE.md` in a disposable scratch copy.
+
+## Usage Limits
+
+- Check available quota before the first cloud delegation in a session, before
+  any hard or very-hard run, and before large batches (`agentiac` has no usage
+  limits).
+- If remaining headroom in a window drops below **20%**, prefer another account,
+  another vendor, a lower tier, or `agentiac`. Below **5%**, avoid that
+  account/bucket until reset unless the work is critical and tell the user.
+- Weekly headroom matters more than five-hour headroom. Mention any low account
+  when reporting delegations.
+
+## Delegate Procedure
+
+1. **Read vs. write**: Use `--mode read` (default) for reviews and research. For
+   edits, create a dedicated linked Git worktree (`git -C <repo> worktree add ...`)
+   and pass `--mode write` with `--cwd` at the worktree root.
+2. **Self-contained brief**: Write a UTF-8 brief file (e.g. under `/tmp`) with
+   the goal, exact files/paths, constraints (including `"do not modify files"`
+   for read-only runs), and requested output format (`file:line` citations for
+   reviews).
+3. **Run the shared launcher**: Execute [scripts/delegate.py](scripts/delegate.py)
+   using the commands above. Run independent parallel tasks in separate shell
+   sessions, and inspect `answer.txt` on success (`stderr.log` and `stdout.log`
+   on failure).
+4. **Verify and report**: Check worker claims against source files. For edits,
+   inspect tracked and untracked changes (`git status`, `git diff`), run the
+   relevant tests in the worktree, apply only verified in-scope changes, report
+   which worker and model produced what, and complete any host-local task
+   logging documented in `references/host.md`.
