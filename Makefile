@@ -3,7 +3,7 @@ AGENTS ?= claude,codex,agy
 MODE ?= copy
 FORCE ?= 0
 
-.PHONY: build check install-dry-run install clean
+.PHONY: build check install-dry-run install build-rules install-rules-dry-run install-rules clean
 
 build:
 	$(PYTHON) tools/skills_cli.py build
@@ -18,6 +18,15 @@ install-dry-run:
 
 install:
 	$(PYTHON) tools/skills_cli.py install --agents $(AGENTS) --mode $(MODE) $(if $(filter 1,$(FORCE)),--force,)
+
+build-rules:
+	$(PYTHON) tools/skills_cli.py build-rules --agents $(AGENTS)
+
+install-rules-dry-run:
+	$(PYTHON) tools/skills_cli.py install-rules --agents $(AGENTS) --dry-run
+
+install-rules:
+	$(PYTHON) tools/skills_cli.py install-rules --agents $(AGENTS) $(if $(filter 1,$(FORCE)),--force,)
 
 clean:
 	rm -rf dist

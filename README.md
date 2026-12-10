@@ -40,3 +40,24 @@ make install           # install managed skill copies (pass FORCE=1 to replace u
 ```
 
 See [docs/authoring.md](docs/authoring.md) before adding a new skill or opening a pull request.
+
+## Host-wide Rules Files
+
+`rules/` holds the general host-wide rules: `common.md` for every agent, then
+`<agent>.md`. `make install-rules` renders them, followed by the site overlay's
+`~/.config/agent-skills/rules/common.md` and `<agent>.md`, into:
+
+| Agent | File |
+| --- | --- |
+| claude | `~/.claude/CLAUDE.md` |
+| codex | `~/.codex/AGENTS.md` |
+| agy | `~/.gemini/config/AGENTS.md` (each agy profile links to it) |
+
+Each generated file starts with a marker carrying the hash of its body. Install refuses
+to replace a file it did not generate, or one edited by hand since, unless `FORCE=1`
+(which keeps a `*.before-agent-skills-<time>` copy). The codex and agy files are sent to
+their vendors with every session, so install refuses them if they contain a literal from
+`private-literals.txt`; put site details meant for Claude only in the overlay's `claude.md`.
+Edit the sources, never the generated files, then run `make install-rules-dry-run` and
+`make install-rules`.
+
