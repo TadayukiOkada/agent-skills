@@ -1,0 +1,85 @@
+# Site capabilities contract (version 1).
+#
+# General rules name a capability and an operation; each site decides which
+# tool provides it. A site that implements this contract installs a `site`
+# command:
+#
+#   site                         list the capabilities and whether this site provides them
+#   site <capability>            describe the capability on this site (provider, docs, rules)
+#   site <capability> doc        print the site's documents for it
+#   site <capability> <op> ...   run the operation
+#
+# Exit codes of `site <capability> <op>`:
+#   0  done, or the answer is "yes / clear"
+#   1  the operation failed, or the answer is "no" (for example a path is confidential)
+#   2  usage error
+#   3  this site does not provide the capability or operation; `site` prints the
+#      site's interim rule, which you follow instead (and tell the user)
+#   other: passed through from the provider
+#
+# Sites may add capabilities or operations; general rules use only those below.
+
+version: 1
+
+capabilities:
+  confidential:
+    summary: Say whether paths may leave this host (cloud agents, uploads, public repositories, pastes).
+    ops:
+      check:
+        usage: "check <path>..."
+        does: >-
+          Exit 0 if no path is confidential and no directory given contains a
+          confidential path; exit 1 otherwise, naming each hit and the rule it
+          comes from.
+      list:
+        usage: list
+        does: Print the confidential paths and the rule each comes from.
+
+  backup:
+    summary: Keep off-host copies of work repositories and restore them.
+    ops:
+      list:
+        usage: list
+        does: Print each backed-up repository, its destination and when it is backed up.
+      status:
+        usage: "status [<target>]"
+        does: Print the last backup result of each target.
+      sync:
+        usage: "sync <target> [--dry-run]"
+        does: Back up one target now.
+      restore:
+        usage: "restore <target> [options] [<destination>]"
+        does: Restore a target; lists what would change unless told to apply.
+
+  tmp-ledger:
+    summary: Register temporary files and directories on any host, with when they may be deleted.
+    ops:
+      add:
+        usage: "add <provider arguments>"
+        does: Register a temporary directory before or right after creating it.
+      status:
+        usage: status
+        does: Show registered items, which are due for deletion and which need a decision.
+      clean:
+        usage: "clean [--apply]"
+        does: Delete items that are due; follow the site's rules on who may apply it.
+
+  hosts:
+    summary: Facts about this site's hosts and devices (names, routes, roles, how to use them).
+    ops:
+      lookup:
+        usage: "lookup <name>"
+        does: Print what the site's documents say about a host or device.
+
+  gpu-lease:
+    summary: Use a shared GPU host without colliding with other jobs or agents.
+    ops:
+      status:
+        usage: "status [<host>]"
+        does: Show who holds or has reserved each GPU host.
+      acquire:
+        usage: "acquire <host> --purpose <text> [--until <time>]"
+        does: Take or reserve the GPU of a host; fail if someone else holds it.
+      release:
+        usage: "release <host>"
+        does: Release a lease you hold.

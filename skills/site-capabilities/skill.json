@@ -1,0 +1,5 @@
+{
+  "name": "site-capabilities",
+  "kind": "shared",
+  "targets": ["claude", "codex", "agy"]
+}
