@@ -29,12 +29,14 @@ Exit code 3 means the site does not provide that capability or operation:
 
 ## Rules
 
-1. **Before anything leaves the host, check it.** Before giving a file or
-   directory to a cloud agent or model, uploading it, pasting it, or committing
-   it to a repository with a remote, run `site confidential check <path>...`.
-   Exit 1 means do not send it (use a local-only worker or do the work
-   yourself). A directory that *contains* a confidential path counts as
-   confidential, so check the folder you pass as a working directory too.
+1. **Before anything leaves the host, check it for that purpose.** Before
+   giving a file or directory to a cloud agent or model, run
+   `site confidential check --for agents <path>...`; exit 1 means it is
+   local-only (use a local worker or do the work yourself). Before uploading it,
+   pasting it, or committing it to a repository with a remote, run
+   `site confidential check <path>...`; exit 1 means it must not be published.
+   A directory that *contains* a blocked path counts as blocked, so check the
+   folder you pass as a working directory too.
 2. **Work repositories are backed up.** When you start a long-lived repository
    or working directory, run `site backup list`. If it is not covered, tell the
    user; adding a backup target sends data off the host and needs their

@@ -29,9 +29,10 @@ confidentiality boundaries without storing private data in Git.
 
 ## Confidential Paths and Repositories
 
-- List local-only directories, trace files, and internal documents that must
-  never be sent to cloud providers (`codex`, `claude`, `agy`) or cloud-backed
-  gateway aliases.
+- Point to the site's confidential list (`site confidential list`). Separate
+  local-only data that must never reach cloud providers (`codex`, `claude`,
+  `agy`) or cloud-backed gateway aliases (customer data, credentials, traces)
+  from confidential material that cloud agents may read but nobody may publish.
 
 ## Calibration Log
 

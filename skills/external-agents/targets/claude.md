@@ -4,8 +4,8 @@ description: >-
   Delegate bounded work from Claude Code to agentiac (local private cluster),
   codex (OpenAI Codex CLI), or agy (Antigravity CLI) on this host. Read before
   the first external delegation in a session; use for cross-vendor
-  second-opinion reviews, parallel independent subtasks, research, confidential
-  local-only work, and scoped worktree edits.
+  second-opinion reviews, parallel independent subtasks, research, local-only
+  work (customer data, credentials), and scoped worktree edits.
 ---
 
 # External agents
@@ -17,7 +17,7 @@ and running tests before landing changes.
 
 | Worker | Choose for |
 | --- | --- |
-| `agentiac` | Easy/routine jobs, confidential local-only work, and bounded medium coding/review tasks with zero cloud quota usage. |
+| `agentiac` | Easy/routine jobs, local-only work (customer data, credentials), and bounded medium coding/review tasks with zero cloud quota usage. |
 | `codex` | OpenAI cross-vendor second opinions, code review, debugging, and scoped worktree edits. |
 | `agy` | Google cross-vendor second opinions (use Gemini models, not `claude-*`), research, wide reading, and alternative designs. |
 

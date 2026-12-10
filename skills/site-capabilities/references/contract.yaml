@@ -26,14 +26,16 @@ capabilities:
     summary: Say whether paths may leave this host (cloud agents, uploads, public repositories, pastes).
     ops:
       check:
-        usage: "check <path>..."
+        usage: "check [--for publish|agents] <path>..."
         does: >-
-          Exit 0 if no path is confidential and no directory given contains a
-          confidential path; exit 1 otherwise, naming each hit and the rule it
-          comes from.
+          Exit 0 if no path is blocked for the purpose and no directory given
+          contains a blocked path; exit 1 otherwise, naming each hit and the rule
+          it comes from. `--for publish` (the default) blocks every confidential
+          path: no publishing, remote repository, paste or upload. `--for agents`
+          blocks only local-only paths, which no cloud agent or model may read.
       list:
         usage: list
-        does: Print the confidential paths and the rule each comes from.
+        does: Print the confidential paths, whether cloud agents may read each, and its rule.
 
   backup:
     summary: Keep off-host copies of work repositories and restore them.

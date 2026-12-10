@@ -4,8 +4,9 @@ Use the external coding agents on this host as subagents in your work (the site 
 below name them). Before your first delegation in a session, read the `external-agents`
 skill (`~/.claude/skills/external-agents/SKILL.md`) for commands, roles and data rules.
 
-- Pick the model to fit the task. Local workers have no usage limits: use them actively
-  for easy work (the first choice when unsure, and for anything confidential). Use
+- Pick the model to fit the task, not the data's confidentiality: you are a cloud model
+  yourself (owner, 2026-12-11). Local workers have no usage limits: use them actively for
+  easy work (the first choice when unsure, and for anything that must stay local). Use
   high-effort cross-vendor models for hard work and the top tier for very hard work (the
   site rules name them). The tiers are a starting point: adjust them from experience and
   record why in the skill's calibration log.
@@ -23,8 +24,9 @@ skill (`~/.claude/skills/external-agents/SKILL.md`) for commands, roles and data
   context: give each a self-contained prompt.
 - Edits happen only in a dedicated git worktree, never in the user's checkout. Review the
   diff and run the tests before applying.
-- codex sends data to OpenAI and agy to Google. Never send them secrets or confidential or
-  local-only files (`site confidential check`). Local workers keep data local.
+- codex sends data to OpenAI and agy to Google, as you do to Anthropic. Never send any
+  cloud worker secrets or local-only data (`site confidential check --for agents` exits 1).
+  Local workers keep data local.
 - They never push, open PRs, deploy, delete, or touch shared machines or services. Never
   pass `--dangerously-*` flags.
 - When a delegation runs into a problem (a failure, a hang, a wrong or weak answer, a

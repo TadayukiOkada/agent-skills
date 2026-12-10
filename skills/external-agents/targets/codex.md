@@ -17,7 +17,7 @@ running tests before landing changes.
 
 | Worker | Choose for |
 | --- | --- |
-| `agentiac` | Easy/routine jobs, confidential local-only work, and bounded medium coding/review tasks with zero cloud quota usage. |
+| `agentiac` | Easy/routine jobs, local-only work (customer data, credentials), and bounded medium coding/review tasks with zero cloud quota usage. |
 | `claude` | Anthropic cross-vendor second opinions, code review, and bounded implementation. |
 | `agy` | Google cross-vendor second opinions, research, wide reading, and alternative designs. |
 

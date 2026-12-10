@@ -17,8 +17,10 @@ paths from memory. Read the `site-capabilities` skill before the first use in a 
 `site` lists what this site provides, `site <capability>` shows the provider and its rules.
 If `site` is not installed, follow the project's own documents.
 
-- Before a file or folder leaves the host (a cloud agent, an upload, a paste, a public
-  repository), run `site confidential check <path>...`; exit 1 means do not send it.
+- Before giving a file or folder to a cloud agent or model, run
+  `site confidential check --for agents <path>...`; before publishing it (a remote or
+  public repository, a paste, an upload), run `site confidential check <path>...`. Exit 1
+  means do not send it there.
 - `site backup` (work repositories), `site tmp-ledger` (temporary files on any host),
   `site hosts lookup <name>` (documented host facts) and `site gpu-lease` (shared GPUs;
   exit 3 prints the interim rule to follow).

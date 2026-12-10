@@ -1,12 +1,16 @@
 ## Model Tiers and Worker Choice
 
 `agentiac` has no cloud quota and keeps data local. Prefer local workers first
-for easy, routine, confidential, and bounded medium work so cloud quota stays
-available for hard reasoning and cross-vendor reviews.
+for easy, routine, and bounded medium work so cloud quota stays available for
+hard reasoning and cross-vendor reviews. Choose the tier by difficulty, not by
+confidentiality: the orchestrating agent is usually a cloud model itself, so
+confidential (unpublishable) code may go to cloud workers. Only local-only data
+(`site confidential check --for agents` exits 1: customer data, credentials,
+detailed traces) is limited to local workers.
 
 | Tier | Typical task | First choice | Fallback |
 | --- | --- | --- | --- |
-| **Easy** | File summaries/search, mechanical edits, boilerplate, simple tests, log triage, anything confidential | `agentiac` (host-preferred local alias) | Light cloud model only if local gateway is down or task exceeds it |
+| **Easy** | File summaries/search, mechanical edits, boilerplate, simple tests, log triage, anything local-only | `agentiac` (host-preferred local alias) | Light cloud model only if local gateway is down or task exceeds it |
 | **Medium** | Clear-spec feature or bug fix, moderate review, research question | Host-preferred fast local worker when available; otherwise standard cloud model | Escalate one tier to another vendor |
 | **Hard** | Design decisions, subtle bugs, concurrency/security, large refactors, pre-merge review | High-effort cross-vendor cloud model | Alternate cloud vendor at the same tier |
 | **Very hard** | Hard-tier failures/disagreements, long-lived architecture, high-stakes final review | Top-tier reasoning model | Query **both** external cloud vendors and compare |
@@ -14,8 +18,8 @@ available for hard reasoning and cross-vendor reviews.
 **Do not compete with your own GPU jobs.** While you have GPU compute running or
 planned on a host (calibration, training, inference servers, notebook kernels),
 do not delegate to any local model served on that same host, and do not ask to
-claim it. Use a local alias on another host for confidential work, or a cloud
-worker for shareable work, and switch back only after your GPU job has ended and
+claim it. Use a local alias on another host for local-only work, or a cloud
+worker for the rest, and switch back only after your GPU job has ended and
 been cleaned up. This also applies when another session of yours owns the job.
 The host overlay maps local aliases to hosts.
 
@@ -28,9 +32,11 @@ host claim/task-logging rules, and quota helper commands.
 
 - Cloud CLIs (`codex`, `claude`, `agy`) send prompts and any files they read to
   external providers. Never pass credentials, `.env`, `auth.json`, API keys,
-  model weights, detailed evaluation traces, or confidential/local-only files to
-  cloud workers or cloud-backed gateway aliases. Use private local `agentiac`
-  aliases for confidential work.
+  model weights, detailed evaluation traces, or local-only files
+  (`site confidential check --for agents` exits 1) to cloud workers or
+  cloud-backed gateway aliases; use private local `agentiac` aliases for them.
+  Confidential files that are merely unpublishable may go to cloud workers, but
+  workers must not publish them.
 - Never pass `--dangerously-skip-permissions`,
   `--dangerously-bypass-approvals-and-sandbox`,
   `--dangerously-bypass-hook-trust`, or `danger-full-access`.

@@ -5,7 +5,7 @@ description: >-
   cluster), codex (OpenAI Codex CLI), or claude (Anthropic Claude Code CLI) on
   this host. Read before the first external delegation in a session; use for
   cross-vendor second-opinion reviews, parallel independent subtasks, research,
-  confidential local-only work, and scoped worktree edits.
+  local-only work (customer data, credentials), and scoped worktree edits.
 ---
 
 # External agents
@@ -19,7 +19,7 @@ tests before landing changes.
 
 | Worker | Choose for |
 | --- | --- |
-| `agentiac` | Easy/routine jobs, confidential local-only work, and bounded medium coding/review tasks with zero cloud quota usage. |
+| `agentiac` | Easy/routine jobs, local-only work (customer data, credentials), and bounded medium coding/review tasks with zero cloud quota usage. |
 | `codex` | OpenAI cross-vendor second opinions, code review, debugging, and scoped worktree edits. |
 | `claude` | Anthropic cross-vendor second opinions, research, code review, and scoped implementation. |
 
