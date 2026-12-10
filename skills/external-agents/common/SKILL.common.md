@@ -11,6 +11,14 @@ available for hard reasoning and cross-vendor reviews.
 | **Hard** | Design decisions, subtle bugs, concurrency/security, large refactors, pre-merge review | High-effort cross-vendor cloud model | Alternate cloud vendor at the same tier |
 | **Very hard** | Hard-tier failures/disagreements, long-lived architecture, high-stakes final review | Top-tier reasoning model | Query **both** external cloud vendors and compare |
 
+**Do not compete with your own GPU jobs.** While you have GPU compute running or
+planned on a host (calibration, training, inference servers, notebook kernels),
+do not delegate to any local model served on that same host, and do not ask to
+claim it. Use a local alias on another host for confidential work, or a cloud
+worker for shareable work, and switch back only after your GPU job has ended and
+been cleaned up. This also applies when another session of yours owns the job.
+The host overlay maps local aliases to hosts.
+
 Check your host-local configuration (`{{HOST_OVERLAY_DIR}}/host.md`, linked at
 `references/host.md` in `copy` installs; see [host example](references/host.example.md)
 and [protocol reference](references/protocol.md)) for exact local model aliases,
