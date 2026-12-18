@@ -12,5 +12,48 @@
   "agy_command": "agy",
   "agy_accounts": [],
   "default_agy_account": null,
-  "default_timeout": 1200
+  "default_timeout": 1200,
+  "model_tiers": {
+    "agy": {
+      "medium": [
+        "vendor-flash-high",
+        "vendor-pro-medium"
+      ],
+      "hard": [
+        "vendor-pro-high"
+      ],
+      "very-hard": [
+        "vendor-ultra-high"
+      ]
+    },
+    "codex": {
+      "light": [
+        "small-model@medium"
+      ],
+      "medium": [
+        "main-model@medium"
+      ],
+      "hard": [
+        "main-model@high"
+      ],
+      "very-hard": [
+        "top-model@high",
+        "main-model@xhigh"
+      ]
+    },
+    "claude": {
+      "light": [
+        "haiku"
+      ],
+      "medium": [
+        "sonnet"
+      ],
+      "hard": [
+        "opus"
+      ],
+      "very-hard": [
+        "opus"
+      ]
+    }
+  }
 }
