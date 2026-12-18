@@ -23,6 +23,16 @@ worker for the rest, and switch back only after your GPU job has ended and
 been cleaned up. This also applies when another session of yours owns the job.
 The host overlay maps local aliases to hosts.
 
+**Vendors change the models they offer.** Do not carry model ids in rules or
+notes: name a tier, and keep the ids in `model_tiers` of the host `config.json`
+(`{"agy": {"hard": ["model-a", "model-b"]}, "codex": {"hard": ["model-c@high"]}}`,
+in order of preference; `@effort` is for `codex`). `delegate.py models` shows what
+each worker offers now and how every tier resolves; `delegate.py models --check`
+also reports models added or dropped since the last check. Exit 1 means a tier
+has no offered model, exit 2 that it runs on a fallback: update `model_tiers`
+(and record why in the host calibration log). Every launch, refusal and fallback
+is appended to `~/.local/state/agent-skills/external-agents/model-events.jsonl`.
+
 Check your host-local configuration (`{{HOST_OVERLAY_DIR}}/host.md`, linked at
 `references/host.md` in `copy` installs; see [host example](references/host.example.md)
 and [protocol reference](references/protocol.md)) for exact local model aliases,
@@ -49,7 +59,8 @@ host claim/task-logging rules, and quota helper commands.
 
 - Check available quota before the first cloud delegation in a session, before
   any hard or very-hard run, and before large batches (`agentiac` has no usage
-  limits).
+  limits). Run `delegate.py models --check` at the same time, and tell the user
+  about any tier that has no offered model or new models nobody has placed.
 - If remaining headroom in a window drops below **20%**, prefer another account,
   another vendor, a lower tier, or `agentiac`. Below **5%**, avoid that
   account/bucket until reset unless the work is critical and tell the user.
@@ -72,5 +83,5 @@ host claim/task-logging rules, and quota helper commands.
 4. **Verify and report**: Check worker claims against source files. For edits,
    inspect tracked and untracked changes (`git status`, `git diff`), run the
    relevant tests in the worktree, apply only verified in-scope changes, report
-   which worker and model produced what, and complete any host-local task
+   which worker and model produced what (the launcher prints `Model:`), and complete any host-local task
    logging documented in `references/host.md`.

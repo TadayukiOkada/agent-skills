@@ -31,10 +31,12 @@ task-logging workflow.
 
 ```sh
 python3 {{SKILL_DIR}}/scripts/delegate.py agentiac --caller "Antigravity" --cwd /path/to/repo --brief /tmp/task.md
-python3 {{SKILL_DIR}}/scripts/delegate.py codex --caller "Antigravity" --cwd /path/to/shareable-copy --brief /tmp/review.md
+python3 {{SKILL_DIR}}/scripts/delegate.py codex --tier hard --caller "Antigravity" --cwd /path/to/shareable-copy --brief /tmp/review.md
 python3 {{SKILL_DIR}}/scripts/delegate.py claude --caller "Antigravity" --cwd /path/to/shareable-copy --brief /tmp/review.md
 python3 {{SKILL_DIR}}/scripts/delegate.py codex --mode write --caller "Antigravity" --cwd /path/to/linked-worktree --brief /tmp/edit.md
 ```
+
+Name cloud models by `--tier` (see "Vendors change the models they offer" below).
 
 - **Sandbox note**: Try `run_command` sandboxed first. Because `agentiac`,
   `codex`, and `claude` access host profiles, local gateways, or external APIs,

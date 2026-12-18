@@ -29,13 +29,16 @@ task-logging workflow.
 
 ```sh
 python3 {{SKILL_DIR}}/scripts/delegate.py agentiac --caller "Claude Code" --cwd /path/to/repo --brief /tmp/task.md
-python3 {{SKILL_DIR}}/scripts/delegate.py codex --caller "Claude Code" --cwd /path/to/shareable-copy --brief /tmp/review.md
+python3 {{SKILL_DIR}}/scripts/delegate.py codex --tier hard --caller "Claude Code" --cwd /path/to/shareable-copy --brief /tmp/review.md
 python3 {{SKILL_DIR}}/scripts/delegate.py agy --caller "Claude Code" --cwd /path/to/shareable-copy --brief /tmp/review.md
 python3 {{SKILL_DIR}}/scripts/delegate.py codex --mode write --caller "Claude Code" --cwd /path/to/linked-worktree --brief /tmp/edit.md
 ```
 
-Pass `--account <profile>` to `agy` when a multi-profile wrapper is configured
-in `{{HOST_OVERLAY_DIR}}/config.json`, `--thinking` for `agentiac`, `--effort`
-for `codex`, and `--timeout` for long runs.
+Name cloud models by tier (`--tier light|medium|hard|very-hard`): the launcher picks the
+first candidate of `model_tiers` in `{{HOST_OVERLAY_DIR}}/config.json` that the worker offers
+now, and moves to the next one if the worker refuses it as not offered. `--model` still takes
+an exact id, refused before launch when the worker does not list it. Pass `--account <profile>`
+to `agy` when a multi-profile wrapper is configured, `--thinking` for `agentiac`, `--effort`
+for `codex` (overrides a tier's `@effort`), and `--timeout` for long runs.
 
 {{COMMON}}

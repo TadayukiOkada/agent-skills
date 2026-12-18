@@ -29,7 +29,7 @@ task-logging workflow.
 
 ```sh
 python3 {{SKILL_DIR}}/scripts/delegate.py agentiac --caller "Codex" --cwd /path/to/repo --brief /tmp/task.md
-python3 {{SKILL_DIR}}/scripts/delegate.py claude --caller "Codex" --cwd /path/to/shareable-copy --brief /tmp/review.md
+python3 {{SKILL_DIR}}/scripts/delegate.py claude --tier hard --caller "Codex" --cwd /path/to/shareable-copy --brief /tmp/review.md
 python3 {{SKILL_DIR}}/scripts/delegate.py agy --caller "Codex" --cwd /path/to/shareable-copy --brief /tmp/review.md
 python3 {{SKILL_DIR}}/scripts/delegate.py claude --mode write --caller "Codex" --cwd /path/to/linked-worktree --brief /tmp/edit.md
 ```
@@ -37,5 +37,6 @@ python3 {{SKILL_DIR}}/scripts/delegate.py claude --mode write --caller "Codex" -
 Pass `--account <profile>` to `agy` when a multi-profile wrapper is configured
 in `{{HOST_OVERLAY_DIR}}/config.json`, `--thinking` for `agentiac`, and
 `--timeout` for long runs.
+Name cloud models by `--tier` (see "Vendors change the models they offer" below).
 
 {{COMMON}}
