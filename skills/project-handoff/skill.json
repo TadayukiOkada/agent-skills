@@ -1,0 +1,5 @@
+{
+  "name": "project-handoff",
+  "kind": "shared",
+  "targets": ["claude", "codex", "agy"]
+}
