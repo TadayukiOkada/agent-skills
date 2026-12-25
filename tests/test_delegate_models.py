@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import stat
 import subprocess
 import tempfile
@@ -60,6 +61,12 @@ class ModelTierTests(unittest.TestCase):
             "FAKE_OFFERED": "new-pro,new-flash",
         })
         self.env.start()
+        # Keep fake worker logs in the test fixture, not in the live run area.
+        make_dir = tempfile.mkdtemp
+        tmp = mock.patch.object(delegate.tempfile, "mkdtemp",
+                                side_effect=lambda prefix, dir: make_dir(prefix=prefix, dir=self.base))
+        tmp.start()
+        self.addCleanup(tmp.stop)
         self.agy = self.base / "fake-agy"
         self.agy.write_text(FAKE_AGY)
         self.agy.chmod(self.agy.stat().st_mode | stat.S_IEXEC)
@@ -104,7 +111,8 @@ class ModelTierTests(unittest.TestCase):
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
     def test_config_rejects_bad_tier_tables(self):
-        for bad in ({"agy": {"medium": ["x@high"]}}, {"agy": {"huge": ["x"]}},
+        for bad in ({"claude": {"medium": ["x@typo"]}},
+                    {"agy": {"medium": ["x@high"]}}, {"agy": {"huge": ["x"]}},
                     {"agentiac": {"light": ["x"]}}, {"codex": {"hard": "big-model"}}):
             with self.subTest(bad=bad):
                 self.write_config({"model_tiers": bad})
@@ -121,6 +129,60 @@ class ModelTierTests(unittest.TestCase):
         offered, missing = delegate.resolve_tier("codex", "light", config, catalog)
         self.assertEqual(offered, [("small-model", "low")])  # small-model has no high effort
         self.assertEqual(missing, [("small-model", "high")])
+
+    def test_profile_config_catalog_and_worker_env(self):
+        settings = self.base / ".config/agent-skills/external-agents/config.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps({"model_tiers": {"codex": {"hard": ["model-x@xhigh"]}}}))
+        cache = self.base / ".codex/models_cache.json"
+        cache.parent.mkdir()
+        codex_cache(cache, [("model-x", ["xhigh"])])
+        with mock.patch.object(delegate.pwd, "getpwuid", return_value=SimpleNamespace(pw_dir=str(self.base))), \
+                mock.patch.dict(os.environ, {}, clear=True):
+            for account in ("primary", "secondary"):
+                home = str(self.base / ".local/share/agy-profiles" / account)
+                os.environ["HOME"] = home
+                cfg = delegate.load_host_config()
+                self.assertEqual(delegate.tier_candidates("codex", "hard", cfg), [("model-x", "xhigh")])
+                self.assertTrue(delegate.get_catalog("codex", cfg).offers("model-x", "xhigh"))
+                self.assertEqual(delegate.cache_dir(), self.base / ".cache/agent-skills/external-agents")
+                self.assertEqual(delegate.state_dir(), self.base / ".local/state/agent-skills/external-agents")
+                self.assertEqual(delegate.worker_env("claude"), {"HOME": home,
+                                 "CLAUDE_CONFIG_DIR": str(self.base / ".claude")})
+                self.assertEqual(delegate.worker_env("codex"), {"HOME": home, "CODEX_HOME": str(cache.parent)})
+                for worker in ("agy", "agentiac"):
+                    self.assertEqual(delegate.worker_env(worker), {"HOME": home})
+                self.assertEqual(dict(os.environ), {"HOME": home})
+            os.environ.update(CODEX_HOME=str(self.base), CLAUDE_CONFIG_DIR="custom")
+            self.assertEqual(delegate.worker_env("claude")["CLAUDE_CONFIG_DIR"], "custom")
+            self.assertEqual(delegate.get_catalog("codex", cfg).models, ["big-model", "small-model"])
+            other = self.base / "other/.local/share/agy-profiles/primary"
+            os.environ.update(HOME=str(other), AGY_HOST_HOME=str(self.base))
+            self.assertEqual(delegate.external_home(), other)
+
+    def test_claude_effort_at_launch(self):
+        self.write_config({"model_tiers": {"claude": {"hard": ["test-model@medium"]}}})
+        fake = self.base / "claude"
+        fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$FAKE_CALLS"\necho ok\n')
+        fake.chmod(0o700)
+        with mock.patch.dict(os.environ, {"PATH": str(self.base) + os.pathsep + os.environ["PATH"]}):
+            for options, expected in ((["--model", "test-model", "--effort", "xhigh"], "xhigh"),
+                                      (["--tier", "hard"], "medium"),
+                                      (["--tier", "hard", "--effort", "max"], "max")):
+                status, out, err = self.run_main("claude", "--config", str(self.config_path),
+                                                 "--cwd", str(self.work), "--brief", str(self.brief), *options)
+                self.assertEqual(status, 0, err)
+                args = (self.base / "calls.txt").read_text().splitlines()
+                self.assertEqual(args.count("--effort"), 1)
+                self.assertEqual(args[args.index("--effort") + 1], expected)
+                self.assertIn("--restricted", args)
+                self.assertIn("test-model@" + expected, out)
+
+    def test_effort_override_checked_before_selecting_codex_tier(self):
+        cfg = self.config()
+        catalog = delegate.get_catalog("codex", cfg)
+        offered, _ = delegate.resolve_tier("codex", "hard", cfg, catalog, "xhigh")
+        self.assertEqual(offered, [])
 
     def test_agy_catalog_is_cached_and_refreshed(self):
         config = self.config()

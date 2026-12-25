@@ -6,6 +6,7 @@ import calendar
 import fnmatch
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -17,6 +18,7 @@ import time
 
 READ_TOOLS = "Read,Glob,Grep"
 PI_READ_TOOLS = "read,find,grep,ls"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TIERS = ("light", "medium", "hard", "very-hard")
 CLOUD_WORKERS = ("claude", "codex", "agy")
 # Workers whose catalog is authoritative: a model missing from it is refused before launch.
@@ -51,13 +53,39 @@ CONFIG_KEYS = tuple(DEFAULT_CONFIG)
 UNAVAILABLE_WITHIN_S = 180
 
 
+def external_home() -> Path:
+    """Match only the two isolated profile paths supported by the installer."""
+    home = Path.home()
+    if home.name in ("primary", "secondary") and home.parent.name == "agy-profiles":
+        login = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        if home.parent == login / ".local/share/agy-profiles":
+            return login
+    return home
+
+
+def codex_home() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or external_home() / ".codex")
+
+
+def worker_env(worker: str) -> dict:
+    """Give only the selected CLI its own config. Keep the caller's HOME intact."""
+    env = os.environ.copy()
+    home = external_home()
+    if home != Path.home():
+        if worker == "claude":
+            env.setdefault("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+        elif worker == "codex":
+            env.setdefault("CODEX_HOME", str(home / ".codex"))
+    return env
+
+
 def state_dir() -> Path:
-    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    base = os.environ.get("XDG_STATE_HOME") or str(external_home() / ".local" / "state")
     return Path(base) / "agent-skills" / "external-agents"
 
 
 def cache_dir() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    base = os.environ.get("XDG_CACHE_HOME") or str(external_home() / ".cache")
     return Path(base) / "agent-skills" / "external-agents"
 
 
@@ -103,7 +131,11 @@ class Catalog:
 
 
 def _codex_catalog(config) -> Catalog | None:
-    path = Path(str(config.get("codex_models_cache"))).expanduser()
+    cache = config.get("codex_models_cache")
+    if cache == DEFAULT_CONFIG["codex_models_cache"]:
+        path = codex_home() / "models_cache.json"
+    else:
+        path = Path(str(cache)).expanduser()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -183,10 +215,11 @@ def tier_candidates(worker: str, tier: str, config: dict) -> list[tuple[str, str
     return [parse_candidate(item) for item in tiers.get(tier) or []]
 
 
-def resolve_tier(worker, tier, config, catalog):
+def resolve_tier(worker, tier, config, catalog, effort_override=None):
     """Return (offered, missing) candidates for a tier, in order of preference."""
     offered, missing = [], []
     for model, effort in tier_candidates(worker, tier, config):
+        effort = effort_override or effort
         if catalog is None or worker not in STRICT_CATALOG or catalog.offers(model, effort):
             offered.append((model, effort))
         else:
@@ -217,7 +250,7 @@ def load_host_config(config_path: Path | None = None) -> dict:
         if env_path:
             candidate = Path(env_path).expanduser()
         else:
-            default_path = Path.home() / ".config" / "agent-skills" / "external-agents" / "config.json"
+            default_path = external_home() / ".config" / "agent-skills" / "external-agents" / "config.json"
             if default_path.is_file():
                 candidate = default_path
     if candidate is None:
@@ -242,9 +275,10 @@ def load_host_config(config_path: Path | None = None) -> dict:
                 raise ValueError(f"model_tiers.{worker}: unknown tier or non-list: {tier}")
             for item in candidates:
                 model, effort = parse_candidate(item)
-                if not model or (effort and worker != "codex"):
+                if not model or (effort and (worker == "agy" or
+                                             (worker == "claude" and effort not in EFFORTS))):
                     raise ValueError(f"model_tiers.{worker}.{tier}: bad candidate {item!r} "
-                                     "(effort suffix @level is for codex only)")
+                                     "(use @level only for codex or claude)")
     return config
 
 
@@ -281,13 +315,14 @@ def worker_command(args, prompt: str, run_dir: Path, config: dict | None = None)
     timeout = args.timeout if args.timeout is not None else int(cfg.get("default_timeout", 1200))
 
     if args.worker == "claude":
+        effort = ["--effort", args.effort] if args.effort else []
         tools = READ_TOOLS + (",Edit,Write" if write else "")
         permission = "acceptEdits" if write else "dontAsk"
         command = [
             "claude", "--print", "--restricted", "--strict-mcp-config",
             "--mcp-config", '{"mcpServers":{}}', "--disable-slash-commands",
             "--no-session-persistence", "--permission-mode", permission,
-            "--tools", tools, "--allowedTools", READ_TOOLS, *model,
+            "--tools", tools, "--allowedTools", READ_TOOLS, *model, *effort,
         ]
         return command, prompt
 
@@ -397,7 +432,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-model-check", action="store_true",
                         help="launch --model even when the catalog does not list it")
     parser.add_argument("--thinking", choices=("off", "minimal", "low", "medium", "high"))
-    parser.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"))
+    parser.add_argument("--effort", choices=EFFORTS, help="Claude or Codex effort, overriding the tier default")
     parser.add_argument("--account", help="Antigravity profile name when wrapper is configured")
     parser.add_argument("--caller", default="the parent agent", help="Caller name for reply framing")
     parser.add_argument("--config", type=Path, help="Optional host config JSON path")
@@ -559,7 +594,7 @@ def run_once(args, prompt, config, timeout):
          (run_dir / "stderr.log").open("w", encoding="utf-8") as stderr:
         result = subprocess.run(
             ["timeout", "--kill-after=5s", f"{timeout}s", *command],
-            cwd=args.cwd, text=True, encoding="utf-8", input=stdin,
+            cwd=args.cwd, env=worker_env(args.worker), text=True, encoding="utf-8", input=stdin,
             stdout=stdout, stderr=stderr,
         )
     seconds = time.monotonic() - started
@@ -595,8 +630,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("write mode requires the root of a linked Git worktree")
     if args.thinking and args.worker != "agentiac":
         parser.error("--thinking is only for agentiac")
-    if args.effort and args.worker != "codex":
-        parser.error("--effort is only for codex")
+    if args.effort and args.worker not in ("codex", "claude"):
+        parser.error("--effort is only for codex and claude")
     if args.account and args.worker != "agy":
         parser.error("--account is only for agy")
     if args.tier and args.worker not in CLOUD_WORKERS:
@@ -630,10 +665,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.tier:
         if not tier_candidates(args.worker, args.tier, config):
             parser.error(f"no {args.tier} tier for {args.worker} in model_tiers of the host config.json")
-        offered, missing = resolve_tier(args.worker, args.tier, config, catalog)
+        offered, missing = resolve_tier(args.worker, args.tier, config, catalog, args.effort)
         if not offered and catalog is not None:
             catalog = get_catalog(args.worker, config, args.account, refresh=True)
-            offered, missing = resolve_tier(args.worker, args.tier, config, catalog)
+            offered, missing = resolve_tier(args.worker, args.tier, config, catalog, args.effort)
         if not offered:
             record_event(event="no-candidate", worker=args.worker, account=args.account, tier=args.tier,
                          missing=[label(*item) for item in missing])
@@ -643,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
                          "Update model_tiers in the host config.json (delegate.py models --check).")
         if missing:
             print(f"Not offered now, skipped: {', '.join(label(*item) for item in missing)}", flush=True)
-        attempts = [(model, args.effort or effort) for model, effort in offered]
+        attempts = offered
     elif args.model and catalog is not None and args.worker in STRICT_CATALOG \
             and not catalog.offers(args.model, args.effort):
         catalog = get_catalog(args.worker, config, args.account, refresh=True) or catalog

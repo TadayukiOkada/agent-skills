@@ -36,6 +36,7 @@ class DelegateTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Glob,Grep")
             self.assertEqual(cmd[cmd.index("--model") + 1], "sonnet")
             self.assertEqual(stdin, "review prompt")
+            self.assertNotIn("--effort", cmd)
 
             cmd, _ = delegate.worker_command(
                 SimpleNamespace(worker="claude", mode="write", model=None, thinking=None, effort=None, account=None, cwd=plain, timeout=600),
@@ -177,7 +178,8 @@ class DelegateTests(unittest.TestCase):
 
             bad_invocations = [
                 ["agentiac", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--model", "unknown-model"],
-                ["claude", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--effort", "high"],
+                ["agy", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--effort", "high"],
+                ["agentiac", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--effort", "high"],
                 ["codex", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--thinking", "medium"],
                 ["codex", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--account", "alpha"],
                 ["agy", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--account", "alpha"],
