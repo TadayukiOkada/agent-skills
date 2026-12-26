@@ -1,17 +1,17 @@
 ---
 name: hub-coord
 description: >-
-  Coordinate parallel multi-agent work across projects using the shared hub:
-  claim tasks with coupled scope locks, renew leases, exchange structured
+  Use when coordinating parallel multi-agent work across projects using the shared
+  hub: claim tasks with coupled scope locks, renew leases, exchange structured
   handoffs/questions/blockers/review requests, and store large logs as
   content-addressed artifacts.
 ---
 
 # Multi-Agent Coordination (`hub-coord`)
 
-Use this skill when multiple agents (`claude`, `codex`, `agy`) collaborate or
-share repositories/worktrees/hosts. For reading a project's canonical Markdown
-`HANDOFF.md`, keep using `project-handoff`.
+Use this skill when multiple agents (`claude`, `codex`, `agy`, `pi`/`agentiac`)
+collaborate or share repositories/worktrees/hosts. For reading a project's
+canonical Markdown `HANDOFF.md`, keep using `project-handoff`.
 
 ## Entrypoint Selection
 
@@ -32,8 +32,12 @@ site hub lock check --scope-type worktree --scope-key /path/to/worktree
 site hub task list --project <PROJECT> --status open
 ```
 
-- Delegated subagents work inside the parent's `task_id` and worktree; **do not**
-  re-claim the parent's task or re-acquire its locks.
+- Delegated subagents (including `agentiac code --in-place ... -- --no-skills`
+  launched via `external-agents`) work inside the parent's `task_id` and
+  worktree; **do not** re-claim the parent's task or re-acquire its locks.
+- Interactive `agentiac code` sessions create linked Git worktrees
+  (`agent/<timestamp>`); lock that worktree via `--scope worktree:<path>` so it
+  does not collide with the main checkout.
 - Shared GPUs are **never** locked in the hub (`E_USE_GPU_LEASE`). Always use
   `site gpu-lease acquire <host> --purpose ...` directly.
 
@@ -61,7 +65,8 @@ site hub artifact put --project <PROJECT> --kind test_report \
 
 - Max artifact size is 2 MiB; larger logs/weights stay in `site tmp-ledger`.
 - All content paths pass `site confidential check --for agents` (fail-closed) and
-  secret scanning. Never store secrets or `agents: local` data.
+  secret scanning. Never store secrets or `agents: local` data—**including from
+  local `pi`/`agentiac` workers**, because the hub is shared with cloud agents.
 
 ## 4. Atomic Handoff & Structured Messages
 

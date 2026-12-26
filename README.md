@@ -1,6 +1,6 @@
 # agent-skills
 
-Shared custom skills repository for **Claude Code** (`claude`), **OpenAI Codex** (`codex`), and **Antigravity** (`agy`).
+Shared custom skills repository for **Claude Code** (`claude`), **OpenAI Codex** (`codex`), **Antigravity** (`agy`), and **`pi` / `agentiac`** (`pi`).
 
 The repository keeps common instructions, scripts, and references in one place, applies thin per-agent wrappers only where CLI tools or conventions differ, and stores host-specific configuration outside Git under `~/.config/agent-skills/`.
 
@@ -52,6 +52,7 @@ See [docs/authoring.md](docs/authoring.md) before adding a new skill or opening 
 | claude | `~/.claude/CLAUDE.md` |
 | codex | `~/.codex/AGENTS.md` |
 | agy | `~/.gemini/config/AGENTS.md` (each agy profile links to it) |
+| pi | `~/.pi/agent/AGENTS.md` (standalone `pi` and inherited by `agentiac code`) |
 
 Each generated file starts with a marker carrying the hash of its body. Install refuses
 to replace a file it did not generate, or one edited by hand since, unless `FORCE=1`

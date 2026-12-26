@@ -1,8 +1,8 @@
 ---
 name: hub-knowledge
 description: >-
-  Search, register, verify, supersede, resolve conflicts, promote to Markdown,
-  and run drift scans, compaction, backup, and recovery on the shared
+  Use to search, register, verify, supersede, resolve conflicts, promote to
+  Markdown, and run drift scans, compaction, backup, and recovery on the shared
   cross-project knowledge hub.
 ---
 
@@ -56,6 +56,8 @@ site hub knowledge add --project <PROJECT> --kind finding \
   `--canonical-ref /path/to/doc.md --canonical-heading "Section Title"` to track
   section-level drift.
 - Never ingest secrets or `agents: local` files (`site confidential check --for agents`).
+  Even on local `pi`/`agentiac` workers, never copy or summarize `agents: local`
+  content into the hub, because cloud agents (`claude`, `codex`, `agy`) read it.
 
 ## 3. Update via Supersede, Re-Verify, Conflict, or Promote
 

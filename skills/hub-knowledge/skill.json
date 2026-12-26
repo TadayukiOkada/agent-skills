@@ -1,5 +1,5 @@
 {
   "name": "hub-knowledge",
   "kind": "shared",
-  "targets": ["claude", "codex", "agy"]
+  "targets": ["claude", "codex", "agy", "pi"]
 }
