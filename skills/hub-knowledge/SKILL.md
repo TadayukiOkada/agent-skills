@@ -111,4 +111,4 @@ site hub knowledge add --project <PROJECT> --kind finding \
   ```
 
 See [MCP setup templates](references/mcp-templates.md) for optional MCP stdio
-registration templates across `agy`, `claude`, and `codex`.
+registration templates across `agy`, `claude`, `codex`, and `pi` / `agentiac`.
