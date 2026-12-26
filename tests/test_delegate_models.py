@@ -50,6 +50,12 @@ def codex_cache(path: Path, models):
     }))
 
 
+def init_work_repo(path: Path):
+    # A linked worktree's pre-push hook exports GIT_DIR. Inheriting it here
+    # can reinitialize the caller's repository and set its shared core.bare.
+    subprocess.run(["git", "init", "-q", str(path)], check=True, env=delegate._clean_git_env())
+
+
 class ModelTierTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -82,8 +88,7 @@ class ModelTierTests(unittest.TestCase):
             },
         })
         self.work = self.base / "work"
-        self.work.mkdir()
-        subprocess.run(["git", "init", "-q", str(self.work)], check=True)
+        init_work_repo(self.work)
         self.brief = self.base / "brief.md"
         self.brief.write_text("Summarize the repository.")
 
@@ -109,6 +114,14 @@ class ModelTierTests(unittest.TestCase):
     def events(self):
         path = self.base / "state" / "agent-skills" / "external-agents" / "model-events.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_git_init_ignores_inherited_git_dir(self):
+        foreign = self.work / ".git" / "worktrees" / "linked"
+        target = self.base / "second"
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(foreign)}):
+            init_work_repo(target)
+        self.assertTrue((target / ".git").is_dir())
+        self.assertFalse(foreign.exists())
 
     def test_config_rejects_bad_tier_tables(self):
         for bad in ({"claude": {"medium": ["x@typo"]}},
