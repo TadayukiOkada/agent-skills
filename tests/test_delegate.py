@@ -2,7 +2,9 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+from unittest import mock
 import subprocess
 import sys
 import tempfile
@@ -192,6 +194,18 @@ class DelegateTests(unittest.TestCase):
                     capture_output=True, text=True,
                 )
                 self.assertEqual(res.returncode, 2, f"Expected exit 2 for {argv}, got {res.returncode}: {res.stderr}")
+
+    def test_git_probes_ignore_inherited_git_dir_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "plain"
+            plain.mkdir()
+            git_dir = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "rev-parse", "--absolute-git-dir"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+            with mock.patch.dict(os.environ, {"GIT_DIR": git_dir}, clear=False):
+                self.assertFalse(delegate.is_git_repo(plain))
+                self.assertFalse(delegate.linked_worktree_root(plain))
 
 
 if __name__ == "__main__":

@@ -282,12 +282,27 @@ def load_host_config(config_path: Path | None = None) -> dict:
     return config
 
 
+_GIT_OVERRIDE_ENV = frozenset({
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+})
+
+
+def _clean_git_env() -> dict[str, str]:
+    """Strip Git repo-override env vars (e.g. from hooks) before probing path."""
+    return {k: v for k, v in os.environ.items() if k not in _GIT_OVERRIDE_ENV}
+
+
 def linked_worktree_root(path: Path) -> bool:
     """Return True when path is the root of a linked Git worktree."""
     result = subprocess.run(
         ["git", "rev-parse", "--path-format=absolute", "--show-toplevel",
          "--absolute-git-dir", "--git-common-dir"],
-        cwd=path, capture_output=True, text=True,
+        cwd=path, env=_clean_git_env(), capture_output=True, text=True,
     )
     if result.returncode:
         return False
@@ -302,7 +317,7 @@ def is_git_repo(path: Path) -> bool:
     """Return True when path sits inside a Git working tree."""
     result = subprocess.run(
         ["git", "rev-parse", "--is-inside-work-tree"],
-        cwd=path, capture_output=True, text=True,
+        cwd=path, env=_clean_git_env(), capture_output=True, text=True,
     )
     return result.returncode == 0 and result.stdout.strip() == "true"
 
