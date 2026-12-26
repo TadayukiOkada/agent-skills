@@ -139,6 +139,9 @@ class SkillsCliTests(unittest.TestCase):
             codex_dest = home / ".codex" / "skills" / "external-agents"
             self.assertTrue(codex_dest.is_symlink())
             self.assertEqual(codex_dest.resolve(), (dist / "codex" / "external-agents").resolve())
+            pi_hub = home / ".pi" / "agent" / "skills" / "hub-coord"
+            self.assertTrue(pi_hub.is_symlink())
+            self.assertEqual(pi_hub.resolve(), (dist / "pi" / "hub-coord").resolve())
 
 
 if __name__ == "__main__":

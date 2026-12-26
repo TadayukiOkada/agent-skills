@@ -84,9 +84,12 @@ class RulesTests(unittest.TestCase):
         (self.overlay / "rules" / "common.md").write_text("## Site\n\nuse SecretHost for builds\n", encoding="utf-8")
         self.assertEqual(self.install(["codex"]), 1)
         self.assertFalse((self.home / ".codex/AGENTS.md").exists())
+        self.assertEqual(self.install(["pi"]), 1)
+        self.assertFalse((self.home / ".pi/agent/AGENTS.md").exists())
         (self.overlay / "rules" / "common.md").write_text("## Site\n\nsite common\n", encoding="utf-8")
         (self.overlay / "rules" / "claude.md").write_text("## Site claude\n\nuse secrethost\n", encoding="utf-8")
-        self.assertEqual(self.install(["codex", "claude"]), 0)
+        self.assertEqual(self.install(["codex", "pi", "claude"]), 0)
+        self.assertIn("Local-worker hub confidentiality", (self.home / ".pi/agent/AGENTS.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

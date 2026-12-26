@@ -15,16 +15,18 @@ import tempfile
 import time
 
 
-SUPPORTED_AGENTS = ("claude", "codex", "agy")
+SUPPORTED_AGENTS = ("claude", "codex", "agy", "pi")
 AGENT_INSTALL_REL = {
     "claude": Path(".claude/skills"),
     "codex": Path(".codex/skills"),
     "agy": Path(".gemini/config/skills"),
+    "pi": Path(".pi/agent/skills"),
 }
 AGENT_TILDE_PREFIX = {
     "claude": "~/.claude/skills",
     "codex": "~/.codex/skills",
     "agy": "~/.gemini/config/skills",
+    "pi": "~/.pi/agent/skills",
 }
 NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
@@ -392,15 +394,16 @@ RULES_INSTALL_REL = {
     "claude": Path(".claude/CLAUDE.md"),
     "codex": Path(".codex/AGENTS.md"),
     "agy": Path(".gemini/config/AGENTS.md"),
+    "pi": Path(".pi/agent/AGENTS.md"),
 }
 RULES_MARKER_PREFIX = "<!-- managed-by-agent-skills rules sha256="
 RULES_MARKER_RE = re.compile(r"^<!-- managed-by-agent-skills rules sha256=([0-9a-f]{64}) -->\n")
 # agy cuts a rule file past 24 KB; keep every target well under it.
 RULES_MAX_BYTES = 20 * 1024
 AGY_PROFILES = ("primary", "secondary")
-# Rules files of these agents travel to their vendors with every session, so they must not
-# carry the site's private literals (overlay private-literals.txt, as in the hygiene test).
-RULES_DENYLIST_CHECKED = ("codex", "agy")
+# Rules files of these agents travel to their vendors with every session (pi can also route to cloud
+# aliases), so they must not carry the site's private literals (overlay private-literals.txt).
+RULES_DENYLIST_CHECKED = ("codex", "agy", "pi")
 
 
 def private_literals(overlay_dir: Path) -> list[str]:

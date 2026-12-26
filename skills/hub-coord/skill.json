@@ -1,0 +1,5 @@
+{
+  "name": "hub-coord",
+  "kind": "shared",
+  "targets": ["claude", "codex", "agy", "pi"]
+}

@@ -26,7 +26,13 @@ The host overlay maps local aliases to hosts.
 **Vendors change the models they offer.** Do not carry model ids in rules or
 notes: name a tier, and keep the ids in `model_tiers` of the host `config.json`
 (`{"agy": {"hard": ["model-a", "model-b"]}, "codex": {"hard": ["model-c@high"]}}`,
-in order of preference; `@effort` is for `codex`). `delegate.py models` shows what
+in order of preference). Codex and Claude accept an optional `@effort` suffix.
+An explicit `--effort` (e.g. `--effort xhigh`) overrides the tier setting.
+In an installed agy profile, the launcher uses the login user's external
+agent settings and selects the appropriate CLI config directory for each
+worker. The agy profile retains its own `HOME`.
+
+`delegate.py models` shows what
 each worker offers now and how every tier resolves; `delegate.py models --check`
 also reports models added or dropped since the last check. Exit 1 means a tier
 has no offered model, exit 2 that it runs on a fallback: update `model_tiers`

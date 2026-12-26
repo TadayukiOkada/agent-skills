@@ -1,5 +1,5 @@
 PYTHON ?= python3
-AGENTS ?= claude,codex,agy
+AGENTS ?= claude,codex,agy,pi
 MODE ?= copy
 FORCE ?= 0
 

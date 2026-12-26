@@ -16,7 +16,7 @@ Every skill lives under `skills/<name>/` and declares a `skill.json` manifest:
 
 - `name` (string): Lowercase hyphenated identifier matching the directory name (`^[a-z0-9]+(?:-[a-z0-9]+)*$`).
 - `kind` (string): Either `"shared"` or `"per-agent"`.
-- `targets` (array of strings): Non-empty subset of `["claude", "codex", "agy"]`.
+- `targets` (array of strings): Non-empty subset of `["claude", "codex", "agy", "pi"]`.
 - `host_overlay` (string, optional): Subdirectory under `~/.config/agent-skills/` whose `host.md` is symlinked to `references/host.md` during `copy` installation.
 
 ### 1. Adding a `shared` Skill
@@ -53,8 +53,8 @@ skills/my-skill/
 Available template placeholders in `targets/<agent>.md` and `common/SKILL.common.md`:
 
 - `{{COMMON}}`: Contents of `common/SKILL.common.md`.
-- `{{AGENT}}`: Target agent (`claude`, `codex`, or `agy`).
-- `{{SKILL_DIR}}`: Installed skill directory (`~/.claude/skills/<name>`, `~/.codex/skills/<name>`, or `~/.gemini/config/skills/<name>`).
+- `{{AGENT}}`: Target agent (`claude`, `codex`, `agy`, or `pi`).
+- `{{SKILL_DIR}}`: Installed skill directory (`~/.claude/skills/<name>`, `~/.codex/skills/<name>`, `~/.gemini/config/skills/<name>`, or `~/.pi/agent/skills/<name>`).
 - `{{HOST_OVERLAY_DIR}}`: Host-local overlay path (`~/.config/agent-skills/<host_overlay or name>`).
 
 Keep `targets/<agent>.md` minimal—put shared procedures, safety rules, references, and scripts in `common/`.

@@ -2,7 +2,9 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+from unittest import mock
 import subprocess
 import sys
 import tempfile
@@ -36,6 +38,7 @@ class DelegateTests(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Glob,Grep")
             self.assertEqual(cmd[cmd.index("--model") + 1], "sonnet")
             self.assertEqual(stdin, "review prompt")
+            self.assertNotIn("--effort", cmd)
 
             cmd, _ = delegate.worker_command(
                 SimpleNamespace(worker="claude", mode="write", model=None, thinking=None, effort=None, account=None, cwd=plain, timeout=600),
@@ -177,7 +180,8 @@ class DelegateTests(unittest.TestCase):
 
             bad_invocations = [
                 ["agentiac", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--model", "unknown-model"],
-                ["claude", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--effort", "high"],
+                ["agy", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--effort", "high"],
+                ["agentiac", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--effort", "high"],
                 ["codex", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--thinking", "medium"],
                 ["codex", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--account", "alpha"],
                 ["agy", "--config", str(default_cfg), "--cwd", str(plain), "--brief", str(brief), "--account", "alpha"],
@@ -190,6 +194,18 @@ class DelegateTests(unittest.TestCase):
                     capture_output=True, text=True,
                 )
                 self.assertEqual(res.returncode, 2, f"Expected exit 2 for {argv}, got {res.returncode}: {res.stderr}")
+
+    def test_git_probes_ignore_inherited_git_dir_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "plain"
+            plain.mkdir()
+            git_dir = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "rev-parse", "--absolute-git-dir"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+            with mock.patch.dict(os.environ, {"GIT_DIR": git_dir}, clear=False):
+                self.assertFalse(delegate.is_git_repo(plain))
+                self.assertFalse(delegate.linked_worktree_root(plain))
 
 
 if __name__ == "__main__":
