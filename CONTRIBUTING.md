@@ -10,6 +10,8 @@ make check
 
 This builds the skills into `dist/`, validates them, and runs all tests in temporary folders. It does not touch your installation or your hub. To try a change with a real agent, see [Trying changes while you develop](docs/authoring.md#trying-changes-while-you-develop).
 
+After you commit, `make smoke-public` repeats the checks as a newcomer would see them: on the committed files only, with an empty home and, where possible, without a network. Pass `PYTHONS="python3.10 python3.12"` to use more than one Python.
+
 - **Behaviour**: add a test that fails without your change.
 - **Documentation**: the commands in [Getting started](docs/getting-started.md) and the demo's output are run by the tests. If the output changes, update the page.
 - **Compatibility**: describe anything that users have to do differently in [CHANGELOG.md](CHANGELOG.md).

@@ -199,11 +199,10 @@ class DelegateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             plain = Path(tmp) / "plain"
             plain.mkdir()
-            git_dir = subprocess.run(
-                ["git", "-C", str(REPO_ROOT), "rev-parse", "--absolute-git-dir"],
-                check=True, capture_output=True, text=True,
-            ).stdout.strip()
-            with mock.patch.dict(os.environ, {"GIT_DIR": git_dir}, clear=False):
+            repo = Path(tmp) / "repo"
+            clean = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True, env=clean)
+            with mock.patch.dict(os.environ, {"GIT_DIR": str(repo / ".git")}, clear=False):
                 self.assertFalse(delegate.is_git_repo(plain))
                 self.assertFalse(delegate.linked_worktree_root(plain))
 

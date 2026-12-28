@@ -218,6 +218,8 @@ agent-hub knowledge add --project <PROJECT> --kind finding \
   --evidence-json '[{"evidence_type":"git_blob","repo_path":"/path/to/repo","target_paths":["src/client.py"],"verification_cmd":"python3 -m unittest","verification_outcome":"pass"}]'
 ```
 
+For `git_blob`, give `repo_path` and `target_paths` inside it. For `file_hash`, give absolute paths in `file_paths`. For `artifact`, give the `artifact_id`. Other fields are ignored without a warning, so check `file_hashes` and `blob_oids` in the answer.
+
 Use `--confidence hypothesis` for unverified observations. Verified records are immutable (`E_IMMUTABLE_USE_SUPERSEDE`); update them cleanly:
 
 ```sh

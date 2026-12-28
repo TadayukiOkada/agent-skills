@@ -6,9 +6,12 @@ sat in the CLI layer and were invisible to tests that call the Python API direct
 
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +22,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
+from agent_hub.cli import main as hub_main  # noqa: E402
 from agent_hub.db import open_connection  # noqa: E402
 from agent_hub.errors import (  # noqa: E402
     EXIT_CONFLICT,
@@ -164,6 +168,44 @@ class HubCliTests(unittest.TestCase):
                         self.assertEqual(self.refused(EXIT_FENCING, *args)["code"], "E_NOT_OWNER")
                     self.assert_still_held(task)
         self.assertEqual(self.ok("msg", "inbox", "--for", "agy")["data"]["count"], 0)
+
+    def mcp(self, *calls: tuple[str, dict]) -> list[dict]:
+        requests = [
+            {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": args}}
+            for i, (name, args) in enumerate(calls)
+        ]
+        proc = subprocess.run(
+            [sys.executable, "-B", "-m", "agent_hub", "mcp-serve"], input="".join(json.dumps(r) + "\n" for r in requests),
+            env=self.env, cwd=self.root, capture_output=True, text=True, timeout=60,
+        )
+        return [json.loads(json.loads(line)["result"]["content"][0]["text"]) for line in proc.stdout.splitlines()]
+
+    def test_non_holder_is_refused_over_mcp_too(self) -> None:
+        task, token = self.claim()
+        for agent, session in (("codex", "s2"), ("claude", "s2"), ("codex", "s1")):
+            who = {"task_id": task, "actor": agent, "session": session}
+            handoff = {"task_id": task, "from_agent": agent, "to_agent": "agy", "subject": "s", "payload": HANDOFF_PAYLOAD,
+                       "session": session}
+            calls = [
+                ("hub_task_transition", {**who, "to_status": "done"}),
+                ("hub_task_transition", {**who, "to_status": "cancelled", "actor_role": "admin"}),
+                ("hub_task_transition", {**who, "to_status": "done", "actor_role": "reviewer"}),
+                ("hub_task_transition", {**who, "to_status": "done", "lease_token": "guess"}),
+                ("hub_task_release", who),
+                ("hub_task_release", {**who, "lease_token": "guess"}),
+                ("hub_task_renew", {"task_id": task, "agent": agent, "session": session, "lease_token": "guess"}),
+                ("hub_task_handoff", {**handoff, "lease_token": "guess", "next_status": "open"}),
+                ("hub_task_handoff", handoff),
+            ]
+            for (name, args), answer in zip(calls, self.mcp(*calls), strict=True):
+                with self.subTest(agent=agent, session=session, tool=name, args=sorted(args)):
+                    self.assertFalse(answer["ok"], answer)
+                    self.assertNotIn(token, json.dumps(answer))
+            self.assert_still_held(task)
+        self.assertEqual(self.ok("msg", "inbox", "--for", "agy")["data"]["count"], 0)
+        done = self.mcp(("hub_task_transition", {"task_id": task, "actor": "claude", "to_status": "done", "lease_token": token}))
+        self.assertNotIn("error", done[0])
+        self.assertEqual(self.ok("lock", "list")["data"], [])
 
     def test_id_shown_in_a_conflict_does_not_open_the_lock(self) -> None:
         self.claim()
@@ -353,6 +395,55 @@ class HubCliTests(unittest.TestCase):
         link.symlink_to(private[0])
         self.refused(EXIT_SECURITY, *self._knowledge("--body-file", str(link)))
         self.assertEqual(self.counts(), self.before)
+
+    def test_no_route_opens_without_a_clear_answer_from_the_checker(self) -> None:
+        """Every operation on a file or repository, with a checker that is missing, refuses, or never answers."""
+        private = self._write_inputs(self.private)
+        repo = self.private / "repo"
+        repo.mkdir()
+        routes = self._file_commands(*private)
+        blob = [{"evidence_type": "git_blob", "repo_path": str(repo), "target_paths": ["a"], "verification_outcome": "pass"}]
+        digest = [{"evidence_type": "file_hash", "file_paths": [str(private[0])], "verification_outcome": "pass"}]
+        routes["git evidence"] = self._knowledge("--body", "b", "--evidence-json", json.dumps(blob))
+        routes["file evidence"] = self._knowledge("--body", "b", "--evidence-json", json.dumps(digest))
+        routes["canonical ref"] = self._knowledge("--body", "b", "--canonical-ref", str(private[0]))
+        task = self.new_task()
+        for kind, key in (("path", str(repo / "a")), ("worktree", str(repo)), ("branch", f"{repo}::main")):
+            who = ["--agent", "claude", "--session", "s1"]
+            routes[f"claim {kind}"] = ["task", "claim", task, *who, "--scope", f"{kind}:{key}"]
+            routes[f"lock {kind}"] = ["lock", "acquire", "--scope-type", kind, "--scope-key", key, *who, "--purpose", "p"]
+        before = self.counts()
+
+        tools = self.root / "tools"  # a PATH without `site`
+        tools.mkdir()
+        (tools / "git").symlink_to(shutil.which("git"))
+        checker = self.env["AGENT_HUB_CONFIDENTIAL_CMD"]
+        real_run = subprocess.run
+        asked = []
+
+        def impatient(cmd, **kwargs):
+            if cmd[0] in (checker, "site"):
+                asked.append(cmd[0])
+                kwargs["timeout"] = min(kwargs["timeout"], 0.2 if "STUB_SLEEP" in os.environ else 15)
+            return real_run(cmd, **kwargs)
+
+        for reason, env in (
+            ("missing", {"AGENT_HUB_CONFIDENTIAL_CMD": "", "PATH": str(tools)}),
+            ("refuses", {}),
+            ("never answers", {"STUB_DENY": "", "STUB_SLEEP": "5"}),
+        ):
+            with mock.patch.dict(os.environ, {**self.env, **env}, clear=True), mock.patch(
+                "agent_hub.security.subprocess.run", side_effect=impatient
+            ):
+                for name, args in routes.items():
+                    with self.subTest(checker=reason, route=name):
+                        asked.clear()
+                        out = io.StringIO()
+                        with redirect_stdout(out):
+                            code = hub_main(args)
+                        self.assertEqual((code, json.loads(out.getvalue())["code"]), (EXIT_SECURITY, "E_CONFIDENTIALITY_BLOCKED"))
+                        self.assertEqual(asked[:1], ["site" if reason == "missing" else checker])
+        self.assertEqual(self.counts(), before)
 
     def test_allowed_input_files_still_work(self) -> None:
         allowed = self.root / "allowed"

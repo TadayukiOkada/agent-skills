@@ -24,4 +24,5 @@ The database format is the same as in 0.1.0.
 
 ### Documentation
 
+- `make smoke-public` checks a clean export of the last commit.
 - A runnable demo, a guide for the first steps, and a reference for the installation.
