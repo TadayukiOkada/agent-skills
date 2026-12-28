@@ -9,8 +9,9 @@
 - Restore missing local snapshots when the source and build still match. Combined commands
   report an empty registry and identify invalid skills. Standalone skills may use nested
   metadata, unindented lists and wrapped descriptions.
-- Keep private code and link text out of validation diagnostics. Reuse existing snapshot
-  links when two agents share a skills directory and need identical files.
+- Keep private code and link text out of validation diagnostics. Reuse snapshot links for
+  built-in and registered shared skills when agents use the same skills directory, including
+  after narrowing the target list.
 
 ## 0.2.0 (2026-12-27)
 

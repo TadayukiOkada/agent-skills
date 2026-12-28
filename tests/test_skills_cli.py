@@ -725,10 +725,14 @@ class InstallTests(unittest.TestCase):
     def test_agents_that_share_one_folder(self):
         self.agent_folders(".claude/skills", ".codex")
         (self.home / ".codex/skills").symlink_to(self.home / ".claude/skills")
-        for _ in range(2):  # the same content for both: written once, and stable
-            report = self.install("--agents", "claude,codex", "--skills", "hub-coord")
-            self.assertIn("same place", report["items"][1]["reason"])
-        self.assertEqual(report["counts"]["unchanged"], 2)
+        for mode in ("copy", "symlink"):
+            with self.subTest(mode=mode):
+                args = ("--agents", "claude,codex", "--skills", "hub-coord", "--mode", mode)
+                self.assertEqual(self.install(*args)["written"], 1)
+                report = self.install(*args)
+                self.assertIn("same place", report["items"][1]["reason"])
+                self.assertEqual(report["counts"]["unchanged"], 2)
+        self.assertEqual(self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink")["written"], 0)
         before = snapshot(self.home)
         report = self.install("--agents", "claude,codex", "--skills", "external-agents", "--force", rc=1)
         self.assertIn("needs different content", report["items"][1]["reason"])

@@ -49,7 +49,9 @@ entry if you only have the first folder.
   self-contained. Links, multiply linked files and special files under `skills/` are refused.
   The installer checks the top-level `name` and `description` with a small standard-library
   parser. It accepts indented continuations of plain or quoted descriptions and folded
-  and literal blocks. Quote a wrapped description containing `: ` or use a block scalar.
+  and literal blocks. A quoted description may start on the next indented line. Doubled
+  single quotes and backslash-escaped double quotes can end a continuation line. Quote
+  a wrapped description containing `: ` or use a block scalar.
   Other fields can include nested metadata and lists with the dash at the same indentation
   as the field name. The installer preserves the file and leaves full YAML validation to
   the consuming agent.
@@ -107,9 +109,12 @@ point to snapshots in `~/.local/state/agent-skills/sources/<id>/linked/`. An exp
 `--mode` or `MODE=` overrides the mode for every selected skill.
 
 If two agents share a skills directory through a symlink, both see everything in it, even
-when you select only one agent. The installer reuses a single link for identical bundles.
-A combined plan stops if the agents need different files at the same destination. Give them
-separate directories if they need different contents or access.
+when you select only one agent. In symlink mode, built-in and registered shared skills
+reuse the existing snapshot link, even after narrowing the target list. The snapshot path
+can still contain the original agent's name. For per-agent templates, include both agents
+in the plan so the installer can compare their rendered files. A combined plan stops if
+the agents need different files at the same destination. Give them separate directories
+if they need different contents or access.
 
 The installation record identifies the source and its resolved root. Changing either stops an
 update, even with `--force`. Removing a registration or narrowing a target list leaves earlier

@@ -311,6 +311,41 @@ class LocalSources(unittest.TestCase):
         self.assertNotEqual(self.dest.readlink(), original)
         self.assertEqual(self.install(source="first")["counts"]["unchanged"], 2)
 
+    def test_shared_skill_remains_updatable_after_narrowing_targets(self):
+        self.set_up_shared_skills_dir()
+        self.install(source="first")
+        original = self.dest.readlink()
+        self.assertEqual(original.parent.name, "codex")
+        self.sources[0]["agents"] = ["claude"]
+        self.save()
+        result = self.install(source="first")
+        self.assertEqual([i["agent"] for i in result["items"]], ["claude"])
+        self.assertEqual(result["written"], 0)
+        self.assertEqual(self.dest.readlink(), original)
+        with (self.plain / "SKILL.md").open("a") as out:
+            out.write("changed\n")
+        self.assertEqual(self.install(source="first")["written"], 1)
+        self.assertNotEqual(self.dest.readlink(), original)
+        self.assertEqual(self.install(source="first")["written"], 0)
+        self.install("--agents", "codex", source="first", rc=2)
+
+    def test_shared_skills_dir_adopts_one_legacy_link(self):
+        self.set_up_shared_skills_dir()
+        (self.plain / "skill.json").write_text(json.dumps({
+            "name": "sample", "kind": "shared", "targets": ["claude", "codex"],
+        }))
+        self.invoke("--repo-root", str(self.one), "install", "--home", str(self.home),
+                    "--agents", "codex", "--mode", "symlink")
+        old = self.dest.readlink()
+        self.assertEqual(self.install("--force", source="first", rc=1)["written"], 0)
+        self.assertEqual(self.dest.readlink(), old)
+        result = self.install("--adopt", source="first")
+        self.assertEqual(result["counts"], {"new": 0, "update": 1, "unchanged": 1, "conflict": 0})
+        self.assertTrue(old.is_dir())
+        self.assertEqual(self.dest.readlink().parent.name, "codex")
+        self.assertEqual(cli.marker(self.dest)["source"]["id"], "first")
+        self.assertEqual(self.install(source="first")["counts"]["unchanged"], 2)
+
     def test_distinct_skills_dirs_cannot_claim_each_others_snapshots(self):
         self.set_up_shared_skills_dir()
         self.assertEqual(self.install(source="first")["written"], 1)
@@ -500,10 +535,23 @@ class LocalSources(unittest.TestCase):
             self.install(source="first")
             self.assertEqual((self.dest / "SKILL.md").read_text(), text)
 
+    def test_quoted_description_on_next_line_or_with_escaped_quotes(self):
+        for value in ('\n  "Use when: test"', " 'Use ''deploy''\n  when: test'",
+                      ' "Use \\"deploy\\"\n  when: test"', ' # note\n  "Use\n  when: test" # end'):
+            with self.subTest(value=value):
+                text = f"---\nname: sample\ndescription:{value}\n---\n"
+                (self.plain / "SKILL.md").write_text(text)
+                self.assertTrue(cli.parse_frontmatter(text)["description"].endswith("when: test"))
+                self.install(source="first")
+                self.assertEqual((self.dest / "SKILL.md").read_text(), text)
+
     def test_bad_frontmatter_identifies_line_without_contents(self):
         for fields, line in (("private-value", 3), ("name: private-value", 3),
                              ("description:\n- private-value", 4),
                              ("description: test\n  nested: private-value", 4),
+                             ('description: "done"\n  nested: private-value', 4),
+                             ("description:\n  'private-value''", 4),
+                             ('description: "private-value\\"', 3),
                              ('description: "test\n  private-value', 3)):
             with self.subTest(fields=fields):
                 (self.plain / "SKILL.md").write_text(f"---\nname: sample\n{fields}\n---\n")

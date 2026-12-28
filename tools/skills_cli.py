@@ -50,6 +50,7 @@ AGENT_TILDE_PREFIX = {
 }
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+QUOTED_SCALAR_RE = re.compile(r"'(?:[^']|'')*'|" r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 MANAGED_MARKER = ".managed-by-agent-skills"
 
 
@@ -288,6 +289,35 @@ def render_skills(specs: list[SkillSpec], dist_dir: Path, agent_filter: list[str
     return built_dirs
 
 
+def frontmatter_scalar(key: str, value: str, continuation: list[str], lineno: int) -> str:
+    """Read a plain or quoted scalar for validation, without rewriting its YAML."""
+    lines = [value, *(part.strip() for part in continuation)]
+    for offset, first in enumerate(lines):
+        if first and not first.startswith("#"):
+            break
+    else:
+        return ""
+    if first.startswith(("'", '"')):
+        # A doubled single quote or backslash-escaped double quote can end a line.
+        raw = "\n".join(lines[offset:])
+        match = QUOTED_SCALAR_RE.match(raw)
+        if not match:
+            raise BundleError(f"unclosed frontmatter {key} quote at line {lineno + offset}")
+        tail = raw[match.end():]
+        for num, part in enumerate(tail.splitlines(), lineno + offset + match[0].count("\n")):
+            if part.strip() and not part.lstrip().startswith("#"):
+                raise BundleError(f"invalid frontmatter {key} continuation at line {num}")
+        return " ".join(match[0][1:-1].splitlines())
+    parts = []
+    for num, part in enumerate(lines, lineno):
+        if not part or part.startswith("#"):
+            continue
+        if num > lineno and (key != "description" or ": " in part or part.startswith("- ")):
+            raise BundleError(f"invalid frontmatter {key} continuation at line {num}")
+        parts.append(part)
+    return " ".join(parts)
+
+
 def parse_frontmatter(text: str) -> dict[str, str]:
     """Read scalar headers used by the validator, leaving other YAML fields intact on disk."""
     if not text.startswith("---\n"):
@@ -333,20 +363,7 @@ def parse_frontmatter(text: str) -> dict[str, str]:
             else:
                 val = "\n".join(s.lstrip() for s in continuation).strip()
         else:
-            quoted = val.startswith(('"', "'")) and (len(val) == 1 or not val.endswith(val[0]))
-            parts = [val]
-            for num, part in enumerate(continuation, lineno + 1):
-                part = part.strip()
-                if not part or (not quoted and part.startswith("#")):
-                    continue
-                if key != "description" or (not quoted and (": " in part or part.startswith("- "))):
-                    raise BundleError(f"invalid frontmatter {key} continuation at line {num}")
-                parts.append(part)
-            val = " ".join(parts).strip()
-            if quoted and len(parts) > 1 and not val.endswith(val[0]):
-                raise BundleError(f"unclosed frontmatter {key} quote at line {lineno}")
-        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-            val = val[1:-1]
+            val = frontmatter_scalar(key, val, continuation, lineno)
         data[key] = val
     return data
 
@@ -583,11 +600,13 @@ def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path
     snapshot: Path | None = None
     target = link_target(dest) if dest.is_symlink() else None
     snapshot_agent = agent
-    if source and target and target.parent.name != agent:
+    if target and target.parent.name != agent:
         # A shared skills directory has just one link. Reuse its agent only for
         # the same destination. check_items still rejects differing outputs.
         other = target.parent.name
-        if (other in spec.targets and (spec.kind == "shared" or other in agents)
+        # A shared skill can still point to an agent removed from the target list.
+        # For per-agent templates both outputs must be present in this plan.
+        if (other in AGENT_INSTALL_REL and (spec.kind == "shared" or (other in spec.targets and other in agents))
                 and location(home / AGENT_INSTALL_REL[other] / name) == location(dest)):
             snapshot_agent = other
     if mode == "symlink":
@@ -620,7 +639,7 @@ def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path
 
     if target:
         bundles = target.parent.parent  # <dist>, as earlier versions linked, or <dist>-linked/<hash>
-        ours = target.parts[-2:] == (agent, name) and (
+        ours = target.parts[-2:] == (snapshot_agent, name) and (
             bundles == location(dist_dir) or bundles.parent == location(linked_root(dist_dir))
         )
         if source:
