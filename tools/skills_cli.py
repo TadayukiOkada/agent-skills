@@ -244,6 +244,13 @@ class BundleError(ValueError):
         super().__init__(f"{reason}: {detail}" if detail else reason)
 
 
+def read_bundle_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise BundleError("expected UTF-8 text", str(path)) from None
+
+
 def render_skills(specs: list[SkillSpec], dist_dir: Path, agent_filter: list[str] | None) -> list[Path]:
     agents_allowed = set(agent_filter) if agent_filter is not None else set(SUPPORTED_AGENTS)
     built_dirs: list[Path] = []
@@ -271,7 +278,7 @@ def render_skills(specs: list[SkillSpec], dist_dir: Path, agent_filter: list[str
 
                 copy_tree_filtered(common_dir, out_dir, {"SKILL.common.md"})
                 overlay_name = spec.host_overlay or spec.name
-                common_body = common_md.read_text(encoding="utf-8").rstrip("\n")
+                common_body = read_bundle_text(common_md).rstrip("\n")
                 mapping = {
                     "COMMON": common_body,
                     "AGENT": agent,
@@ -279,7 +286,7 @@ def render_skills(specs: list[SkillSpec], dist_dir: Path, agent_filter: list[str
                     "HOST_OVERLAY_DIR": f"~/.config/agent-skills/{overlay_name}",
                 }
                 # Render target first so {{COMMON}} expands, then expand placeholders inside {{COMMON}}.
-                rendered = render_templates(target_md.read_text(encoding="utf-8"), {"COMMON": common_body})
+                rendered = render_templates(read_bundle_text(target_md), {"COMMON": common_body})
                 rendered = render_templates(rendered, {k: v for k, v in mapping.items() if k != "COMMON"})
                 if not rendered.endswith("\n"):
                     rendered += "\n"
@@ -407,8 +414,11 @@ def validate_bundle(skill_dir: Path, cache_dir: Path, *, private: bool = False) 
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.is_file():
         raise BundleError("missing SKILL.md", str(skill_dir))
-    text = skill_md.read_text(encoding="utf-8")
-    fm = parse_frontmatter(text)
+    text = read_bundle_text(skill_md)
+    try:
+        fm = parse_frontmatter(text)
+    except BundleError as error:
+        raise BundleError(error.reason, str(skill_md)) from None
     if fm.get("name") != skill_dir.name:
         raise BundleError("frontmatter name must match the directory", f"{skill_md}: {fm.get('name')!r}")
     if not fm.get("description", "").strip():
@@ -438,7 +448,12 @@ def validate_bundle(skill_dir: Path, cache_dir: Path, *, private: bool = False) 
         with warnings.catch_warnings():
             if private:
                 warnings.simplefilter("ignore")
-            py_compile.compile(str(py_file), cfile=str(cfile), doraise=True)
+            try:
+                py_compile.compile(str(py_file), cfile=str(cfile), doraise=True)
+            except py_compile.PyCompileError as error:
+                line = getattr(error.exc_value, "lineno", None)
+                detail = f"{py_file}:{line}" if line else str(py_file)
+                raise BundleError("Python compilation failed", detail) from None
 
 
 def build_checked(specs: list[SkillSpec], built: Path, agents: list[str] | None) -> int:
@@ -446,22 +461,21 @@ def build_checked(specs: list[SkillSpec], built: Path, agents: list[str] | None)
     count = 0
     with tempfile.TemporaryDirectory() as tmp:
         for spec in specs:
-            try:
-                for directory in render_skills([spec], built, agents):
+            for agent in spec.targets:
+                if agents is not None and agent not in agents:
+                    continue
+                try:
+                    directory, = render_skills([spec], built, [agent])
                     validate_bundle(directory, Path(tmp), private=spec.source is not None)
                     count += 1
-            except (ValueError, py_compile.PyCompileError) as error:
-                if not spec.source:
-                    raise
-                if isinstance(error, BundleError):
-                    reason = error.reason
-                elif isinstance(error, py_compile.PyCompileError):
-                    reason = "Python compilation failed"
-                elif isinstance(error, UnicodeDecodeError):
-                    reason = "expected UTF-8 text"
-                else:
-                    reason = "invalid skill bundle"
-                raise ValueError(f"{spec.source_id}/{spec.name}: {reason}") from None
+                except ValueError as error:
+                    if not spec.source:
+                        raise
+                    label = f"{spec.source_id}/{spec.name}"
+                    if spec.kind == "per-agent":
+                        label += f" ({agent})"
+                    reason = error.reason if isinstance(error, BundleError) else "invalid skill bundle"
+                    raise ValueError(f"{label}: {reason}") from None
     if not count:
         raise ValueError("no selected skill supports these agents")
     return count

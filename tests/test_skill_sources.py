@@ -649,6 +649,28 @@ class LocalSources(unittest.TestCase):
         self.assertFalse((self.home / ".pi/agent/skills/notes").exists())
         self.assertFalse(self.dest.exists())
 
+    def test_per_agent_failure_identifies_only_the_source_skill_and_agent(self):
+        template = self.one / "skills/notes"
+        (template / "common").mkdir(parents=True)
+        (template / "targets").mkdir()
+        (template / "skill.json").write_text(json.dumps({
+            "name": "notes", "kind": "per-agent", "targets": ["codex", "claude"],
+        }))
+        (template / "common/SKILL.common.md").write_text("Common")
+        (template / "targets/codex.md").write_text("---\nname: notes\ndescription: Notes\n---\n")
+        for data, reason in ((b'"Use" private-value', "quote at line 3"),
+                             (b'# private-value', "description is empty"),
+                             (b'\xff', "UTF-8")):
+            (template / "targets/claude.md").write_bytes(b"---\nname: notes\ndescription: " + data + b"\n---\n")
+            error = self.install(source="first", rc=2)["error"]
+            for message in (error, self.stderr):
+                self.assertIn("first/notes (claude)", message)
+                self.assertIn(reason, message)
+                self.assertNotIn("private-value", message)
+                self.assertNotIn(str(self.one), message)
+                self.assertNotIn("SKILL.md", message)
+            self.assertFalse((self.home / ".codex/skills/notes").exists())
+
     def test_profile_conflict_blocks_other_sources(self):
         profile = self.home / ".local/share/agy-profiles/primary/.gemini/config/skills/another"
         profile.mkdir(parents=True)

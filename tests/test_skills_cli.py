@@ -748,6 +748,36 @@ class InstallTests(unittest.TestCase):
         self.assertIn("needs different content", report["items"][1]["reason"])
         self.assertEqual(snapshot(self.home), before)
 
+    def test_install_and_validate_identify_the_invalid_bundle(self):
+        skill = self.repo / "skills/hub-coord"
+        md = skill / "SKILL.md"
+        original = md.read_bytes()
+        for kind, reason, filename in (
+            ("quotes", "unexpected text after frontmatter description quote at line 3", "SKILL.md"),
+            ("encoding", "expected UTF-8 text", "SKILL.md"),
+            ("python", "Python compilation failed", "invalid.py:1"),
+        ):
+            with self.subTest(kind=kind):
+                if kind == "quotes":
+                    md.write_text('---\nname: hub-coord\ndescription: "Use" invalid-body\n---\n')
+                elif kind == "encoding":
+                    md.write_bytes(b"\xff")
+                else:
+                    md.write_bytes(original)
+                    (skill / "invalid.py").write_text("if : # invalid-body\n")
+                code, report, err = self.run_cli("install", "--agents", "codex")
+                self.assertEqual(code, 2)
+                self.assertFalse(report["ok"])
+                self.assertFalse((self.home / ".codex").exists())
+                skills_cli.build_skills(self.repo, self.dist, agent_filter=["codex"])
+                code, _, validation = self.run_cli("validate")
+                self.assertEqual(code, 2)
+                for message in (report["error"], err, validation):
+                    self.assertIn(reason, message)
+                    self.assertIn(f"codex/hub-coord/{filename}", message)
+                    self.assertNotIn("invalid-body", message)
+                    self.assertNotIn("Traceback", message)
+
     def test_text_report_says_what_happened(self):
         for args, rc, expected in ((["--dry-run"], 0, "Preview: 1 new"), ([], 0, "Done: 1 new"), ([], 0, "1 unchanged")):
             out, err = io.StringIO(), io.StringIO()

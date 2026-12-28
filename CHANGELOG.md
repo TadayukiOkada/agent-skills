@@ -13,7 +13,9 @@
   built-in and registered shared skills when agents use the same skills directory, including
   after narrowing the target list.
 - Validation now rejects unterminated quoted frontmatter values and unexpected text
-  after the closing quote. Escape embedded quotes or use a block description.
+  after the closing quote. Escape embedded quotes or use a block description. A comment
+  alone leaves the description empty. Validation errors identify the affected bundle,
+  and invalid Python files produce a normal CLI error, including in installation JSON.
 
 ## 0.2.0 (2026-12-27)
 
