@@ -385,6 +385,17 @@ class LocalSources(unittest.TestCase):
         self.install("--agents", "codex", source="first")
         result = self.install("--agents", "claude", source="first", rc=1)
         self.assertIn("Include both agents", result["items"][0]["reason"])
+        self.sources[0]["targets"] = {"sample": ["claude"]}
+        self.save()
+        original = self.dest.readlink()
+        for options in ([], ["--agents", "claude", "--force"]):
+            report = self.install(*options, source="first", rc=1)
+            self.assertEqual(report["written"], 0)
+            reason = report["items"][0]["reason"]
+            self.assertIn("codex is not an eligible target", reason)
+            self.assertIn("Separate the skills directories", reason)
+            self.assertNotIn("Include both agents", reason)
+            self.assertEqual(self.dest.readlink(), original)
 
     def test_restore_stops_if_snapshot_returns_during_install(self):
         self.install(source="second")
@@ -561,12 +572,24 @@ class LocalSources(unittest.TestCase):
             self.assertIn("unexpected text after frontmatter description quote at line 3", error)
             self.assertNotIn("private-value", error + self.stderr)
 
+    def test_doubled_single_quote_does_not_close_the_description(self):
+        for value, line in (("'Use ''private-value''", 3),
+                            ("\n  'Use ''private-value''", 4),
+                            ("'Use when the user says\n  ''private-value'' and\n  testing.", 3)):
+            with self.subTest(value=value):
+                skill = self.plain / "SKILL.md"
+                skill.write_text(f"---\nname: sample\ndescription: {value}\n---\n")
+                error = self.install(source="first", rc=2)["error"]
+                self.assertIn(f"unclosed frontmatter description quote at line {line}", error)
+                self.assertNotIn("private-value", error + self.stderr)
+                skill.write_text(f"---\nname: sample\ndescription: {value}'\n---\n")
+                self.install("--dry-run", source="first")
+
     def test_bad_frontmatter_identifies_line_without_contents(self):
         for fields, line in (("private-value", 3), ("name: private-value", 3),
                              ("description:\n- private-value", 4),
                              ("description: test\n  nested: private-value", 4),
                              ('description: "done"\n  nested: private-value', 4),
-                             ("description:\n  'private-value''", 4),
                              ('description: "private-value\\"', 3),
                              ('description: "test\n  private-value', 3)):
             with self.subTest(fields=fields):

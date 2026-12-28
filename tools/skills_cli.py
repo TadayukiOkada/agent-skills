@@ -50,7 +50,7 @@ AGENT_TILDE_PREFIX = {
 }
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
-QUOTED_SCALAR_RE = re.compile(r"'(?:[^']|'')*'|" r'"(?:[^"\\]|\\.)*"', re.DOTALL)
+QUOTED_SCALAR_RE = re.compile(r"'(?:[^']|'')*'(?!')|" r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 MANAGED_MARKER = ".managed-by-agent-skills"
 
 
@@ -629,10 +629,13 @@ def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path
         other = target.parent.name
         item.status = CONFLICT
         item.reason = f"link points to a snapshot for {other}. "
-        if location(home / AGENT_INSTALL_REL[other] / name) == location(dest):
-            item.reason += "Include both agents in the plan or separate their skills directories"
-        else:
+        if location(home / AGENT_INSTALL_REL[other] / name) != location(dest):
             item.reason += "Inspect the snapshot, move this link outside the skills directories and preview again"
+        elif other not in spec.targets:
+            item.reason += (f"{other} is not an eligible target. Separate the skills directories "
+                            "or restore eligibility if both agents should receive this skill")
+        else:
+            item.reason += "Include both agents to compare their outputs or separate their skills directories"
         return item
     if source and target and not restore and not dest.exists():
         item.status = CONFLICT

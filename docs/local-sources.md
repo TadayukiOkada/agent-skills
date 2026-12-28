@@ -111,8 +111,8 @@ point to snapshots in `~/.local/state/agent-skills/sources/<id>/linked/`. An exp
 If two agents share a skills directory through a symlink, both see everything in it, even
 when you select only one agent. In symlink mode, built-in and registered shared skills
 reuse the existing snapshot link, even after narrowing the target list. The snapshot path
-can still contain the original agent's name. For per-agent templates, include both agents
-in the plan so the installer can compare their rendered files. A combined plan stops if
+can still contain the original agent's name. For per-agent templates, include both eligible
+agents in the plan so the installer can compare their rendered files. A combined plan stops if
 the agents need different files at the same destination. Give them separate directories
 if they need different contents or access.
 
@@ -135,8 +135,11 @@ An unmanaged directory or a direct link to the original skill cannot be adopted 
 
 ## Recovery
 
-- **Link to another agent's snapshot.** If the agents still share a directory, include
-  both in the plan or separate the directories. After separating them, check for local
+- **Link to another agent's snapshot.** If the agents still share a directory, separate
+  them or include both in the plan to compare their outputs. Both must be eligible in
+  the manifest and the registry. Restore eligibility only if both should receive the
+  skill. Selecting an agent on the command line cannot override these limits.
+  After separating the directories, check for local
   edits, keep the snapshot, and move the mismatched link outside all skills directories.
   Preview again to check that each agent will have its own installation.
 - **Missing snapshot.** Run the same installation with `--dry-run`. If the missing target
