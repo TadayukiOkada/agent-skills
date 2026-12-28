@@ -28,7 +28,7 @@ As soon as the first session is done, the second one gets the resource. [The dem
 
 ## Set it up
 
-[Getting started](docs/getting-started.md) takes you from here to a working hub and two skills for your agents, and shows how to remove everything again. In short:
+[Getting started](docs/getting-started.md) lets you try the hub and two skills in a temporary folder first. To install them for your own agents:
 
 ```sh
 python3 tools/install_hub.py --apply

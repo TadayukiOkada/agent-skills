@@ -41,6 +41,8 @@ With `make`, the same is `make install-dry-run` and `make install`, with `AGENTS
 
 The exit status is 0 if everything is or could be installed, 1 for a conflict or a failed write, and 2 for invalid arguments. `--json` prints the report for scripts.
 
+Finish editing an installed skill before updating it. The installer checks again after copying and when it moves the old folder aside. If it detects a concurrent save, it stops. If the original location is already in use, the error tells you where the old folder was kept. Compare both copies before retrying. Earlier items in the same run may already have been installed.
+
 ## Updating
 
 Get the new version, look at the preview, then install. Name the same `--agents` and `--skills` as the first time; without `--skills`, you get all of them:
@@ -59,16 +61,30 @@ For the hub, see [Upgrade, Rollback and Removal](agent-hub.md#upgrade-rollback-a
 
 `--force` first copies everything that was a conflict to a new folder in `~/.local/state/agent-skills/backups/`, readable only by you. If that fails, it changes nothing. Skills without changes of yours are updated without a copy.
 
-Below that folder, the copies have their full original path. To put a skill back, use the folder that was printed:
+Below that folder, the copies have their full original path. To put a skill back, first stop any agents editing it. This Linux example restores a **copy** of Codex's `hub-coord`. Replace the sample timestamp with the one printed by the installer.
 
 ```sh
-BACKUP=~/.local/state/agent-skills/backups/20270101T120000
-cp -a "$BACKUP$HOME/.codex/skills/hub-coord" ~/.codex/skills/hub-coord.old &&
-  rm -r ~/.codex/skills/hub-coord &&
-  mv ~/.codex/skills/hub-coord.old ~/.codex/skills/hub-coord
+(
+  set -e
+  BACKUP=~/.local/state/agent-skills/backups/20270101T120000
+  skill="$HOME/.codex/skills/hub-coord"
+  saved="$BACKUP$skill"
+  test -d "$saved" && test ! -L "$saved" || exit 1
+  work=$(mktemp -d "$HOME/.local/state/agent-skills/backups/restore.XXXXXXXX")
+  cp -aT -- "$saved" "$work/restored"
+  diff -qr --no-dereference -- "$saved" "$work/restored"
+  printf '%s\n' "$work/previous"
+  mv -T -- "$skill" "$work/previous"
+  if ! mv -T -- "$work/restored" "$skill"; then
+    if [ ! -e "$skill" ] && [ ! -L "$skill" ]; then
+      mv -T -- "$work/previous" "$skill"
+    fi
+    exit 1
+  fi
+)
 ```
 
-The installed skill is removed only after the copy is complete.
+The commands verify a fresh copy before moving the installed skill to the printed `previous` path. Check the restored skill before you discard that previous version. The original backup and any existing `hub-coord.old` stay in place.
 
 Backups are never deleted for you.
 
@@ -100,4 +116,4 @@ find -L ~/.claude/skills ~/.codex/skills ~/.gemini/config/skills ~/.pi/agent/ski
   -maxdepth 2 -name .managed-by-agent-skills 2>/dev/null || true
 ```
 
-Delete the folders that contain these files, after a look at whether you changed anything in them, and for `agy` also the links to them in its profiles. For the hub, see [its guide](agent-hub.md#upgrade-rollback-and-removal). Rules files are single files; delete them, or put your old one back from the backup folder.
+The list includes earlier installations. Check your installation report and keep anything you already used or edited. For `agy`, remove only profile links pointing to the skills you are retiring. Remove the corresponding skill folders last. For the hub, see [its guide](agent-hub.md#upgrade-rollback-and-removal). Rules files are single files. You can restore an earlier copy from the backup folder.

@@ -45,8 +45,7 @@ class Item:
     def write(self) -> None:
         """Carry the item out, unless somebody changed the destination since it was checked."""
         for path, before in self.seen.items():
-            if describe(path) != before:
-                raise OSError(f"{path} was changed by something else during the installation")
+            check_unchanged(path, before)
         self.apply()
 
     def blocked_by(self, why: str, force: bool, path: Path | None = None) -> None:
@@ -97,20 +96,52 @@ def unusable_parent(path: Path) -> str | None:
     return None
 
 
-def replace_path(dest: Path, create: Callable[[Path], None]) -> None:
+class InstalledWithChanges(OSError):
+    """The replacement is live, but the previous folder must be retained."""
+
+
+def check_unchanged(path: Path, expected: tuple) -> None:
+    if describe(path) != expected:
+        raise OSError(f"{path} was changed by something else during the installation")
+
+
+def replace_path(item: Item, create: Callable[[Path], None], *, path: Path | None = None) -> None:
     """Create the new version next to `dest`, then swap it in. A failure or an interrupt keeps the old version."""
+    dest = path if path is not None else item.path
+    expected = item.seen[dest]
     dest.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", dir=dest.parent))
     new, old = work / "new", work / "old"
+    installed = False
     try:
         create(new)
+        # Copying can take time. Even --force only backed up what we saw at preflight.
+        check_unchanged(dest, expected)
         # A file or link is replaced in one step. A folder has to be moved out of the way first.
-        if os.path.lexists(dest) and (is_folder(dest) or is_folder(new)):
+        if expected[0] != "nothing" and (expected[0] == "dir" or is_folder(new)):
             os.rename(dest, old)
+            # Check the actual directory we moved, including saves just before the rename.
+            if describe(old) != expected:
+                raise OSError(f"{dest} was changed by something else during the installation")
+            if os.path.lexists(dest):
+                raise OSError(f"{dest} was recreated during the installation")
         os.rename(new, dest)
+        installed = True
     finally:
-        if os.path.lexists(old) and not os.path.lexists(dest):
-            os.rename(old, dest)  # If this fails too, `work` is not removed and still holds the old version.
+        if os.path.lexists(old):
+            try:
+                if installed:
+                    # An editor may still have had a file in the old tree open.
+                    check_unchanged(old, expected)
+                elif os.path.lexists(dest):
+                    raise OSError(f"{dest} is in use")
+                else:
+                    os.rename(old, dest)
+            except OSError as err:
+                # Leave the work folder intact if we cannot safely put the original back.
+                if installed and dest == item.path:
+                    raise InstalledWithChanges(f"{err}. New version installed. Previous contents kept at {old}") from err
+                raise OSError(f"{err}. Previous contents kept at {old}") from err
         remove_folder(work)
 
 
@@ -214,6 +245,8 @@ def finish_plan(
                 backup_dir = None
             else:
                 failure = f"{todo[applied].path}: {err}"
+                if isinstance(err, InstalledWithChanges):
+                    applied += 1
 
     ok = not conflicts and failure is None
     counts = Counter(i.status for i in items)

@@ -429,6 +429,9 @@ class InstallTests(unittest.TestCase):
     def test_documented_steps_restore_a_skill(self):
         self.install("--agents", "codex", "--skills", "hub-coord")
         dest = self.home / ".codex/skills/hub-coord"
+        existing = dest.with_name("hub-coord.old")
+        existing.mkdir()
+        (existing / "SKILL.md").write_text("another skill", encoding="utf-8")
         (dest / "notes.txt").write_text("mine", encoding="utf-8")
         before = snapshot(self.home / ".codex")
         self.change_source()
@@ -440,11 +443,93 @@ class InstallTests(unittest.TestCase):
             ["bash", "-c", text], env={"PATH": os.environ["PATH"], "HOME": str(self.home)}, capture_output=True, text=True, timeout=30
         )
         installed = snapshot(self.home / ".codex")
+        saved = snapshot(backup)
         self.assertNotEqual(run(steps).returncode, 0)  # a wrong folder removes nothing
         self.assertEqual(snapshot(self.home / ".codex"), installed)
         proc = run(steps.replace("20270101T120000", backup.name))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(snapshot(self.home / ".codex"), before)
+        self.assertEqual(snapshot(backup), saved)
+        self.assertEqual((existing / "SKILL.md").read_text(), "another skill")
+        self.assertIn("changed in the source", Path(proc.stdout.strip(), "SKILL.md").read_text())
+
+    def test_save_while_copying_the_replacement_is_kept(self):
+        dest = self.home / ".codex/skills/hub-coord"
+        args = ("--agents", "codex", "--skills", "hub-coord")
+        self.install(*args)
+        original = (dest / "SKILL.md").read_bytes()
+        self.change_source()
+        note = dest / "note.txt"
+        copytree = shutil.copytree
+
+        def copy_then_save(src, dst, *a, **kw):
+            result = copytree(src, dst, *a, **kw)
+            if Path(dst).name == "new" and Path(dst).parent.parent == dest.parent:
+                note.write_text("last edit")
+            return result
+
+        for force in (False, True):
+            with self.subTest(force=force):
+                if force:
+                    note.write_text("before backup")
+                with mock.patch.object(shutil, "copytree", copy_then_save):
+                    report = self.install(*args, *(["--force"] if force else []), rc=1)
+                self.assertEqual(report["written"], 0)
+                self.assertIn("during the installation", report["error"])
+                self.assertEqual(note.read_text(), "last edit")
+                self.assertEqual((dest / "SKILL.md").read_bytes(), original)
+                if force:
+                    self.assertEqual(Path(f"{report['backup']}{note}").read_text(), "before backup")
+
+    def test_save_at_the_swap_is_detected_even_when_the_destination_is_taken(self):
+        dest = self.home / ".codex/skills/hub-coord"
+        args = ("--agents", "codex", "--skills", "hub-coord")
+        self.install(*args)
+        rename = os.rename
+
+        def save_then_move(src, dst):
+            if Path(src) == dest:
+                (dest / "note.txt").write_text("last edit")
+            rename(src, dst)
+            if Path(src) == dest and occupied:
+                dest.mkdir()
+                (dest / "other.txt").write_text("other writer")
+
+        for occupied in (False, True):
+            with self.subTest(occupied=occupied):
+                self.change_source()
+                with mock.patch.object(os, "rename", save_then_move):
+                    report = self.install(*args, rc=1)
+                self.assertEqual(report["written"], 0)
+                if occupied:
+                    self.assertEqual((dest / "other.txt").read_text(), "other writer")
+                    (kept,) = dest.parent.glob(".hub-coord.*/old")
+                    self.assertIn(str(kept), report["error"])
+                else:
+                    kept = dest
+                self.assertEqual((kept / "note.txt").read_text(), "last edit")
+                (kept / "note.txt").unlink()
+
+    def test_open_file_saved_during_final_rename_is_recoverable(self):
+        dest = self.home / ".codex/skills/hub-coord"
+        args = ("--agents", "codex", "--skills", "hub-coord")
+        self.install(*args)
+        self.change_source()
+        rename = os.rename
+
+        def publish_then_flush(src, dst):
+            rename(src, dst)
+            if Path(dst) == dest:
+                editor.write("last edit")
+                editor.flush()
+
+        with (dest / "SKILL.md").open("a") as editor, mock.patch.object(os, "rename", publish_then_flush):
+            report = self.install(*args, rc=1)
+        self.assertEqual(report["written"], 1)
+        self.assertIn("changed in the source", (dest / "SKILL.md").read_text())
+        (kept,) = dest.parent.glob(".hub-coord.*/old")
+        self.assertIn(str(kept), report["error"])
+        self.assertTrue((kept / "SKILL.md").read_text().endswith("last edit"))
 
     def test_an_edit_during_the_installation_is_kept(self):
         import install_common

@@ -33,7 +33,7 @@ python3 tools/install_hub.py          # preview
 python3 tools/install_hub.py --apply
 ```
 
-This copies the package to `~/.local/lib/agent-hub/v<version>`, writes the launchers `~/.local/bin/agent-hub` and `~/.local/bin/agent-hub-mcp`, and finally points `~/.local/lib/agent-hub/current` to the new version. Running it again changes nothing. The commands on this page need `~/.local/bin` on your `PATH`:
+This copies the package to `~/.local/lib/agent-hub/v<version>`, writes the launchers `~/.local/bin/agent-hub` and `~/.local/bin/agent-hub-mcp`, and finally points `~/.local/lib/agent-hub/current` to the new version. Running it again changes nothing. For the hub, `~` denotes the login user's home. If your profile sets a different `HOME`, use the launcher's absolute directory printed by the installer in place of `$HOME/.local/bin` below.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"   # add this to your shell's startup file
@@ -319,6 +319,6 @@ agent-hub restore --from ~/.local/state/agent-hub/backups/backup-<STAMP> --apply
 
 - **Removal**:
   1. Remove `agent-hub` from your MCP configs and (if used) `site` `capabilities.yaml`.
-  2. Remove `~/.local/bin/agent-hub`, `~/.local/bin/agent-hub-mcp`, and `~/.local/lib/agent-hub`.
-  3. Remove the `hub-coord` and `hub-knowledge` folders from each agent's skills, and any mention of the hub in your rules files.
-  4. `~/.local/state/agent-hub/` can be archived or removed independently without affecting project repositories.
+  2. Check the installed paths against the installation report. Remove only launchers, the `current` link and version folders you installed and no longer need. Keep the parent folder if it contains anything else.
+  3. Follow [Removing](installation.md#removing) for the skills and profile links. Keep earlier installations and local edits.
+  4. Leave the data in `~/.local/state/agent-hub/` in place unless you have separately decided to retire the shared database.

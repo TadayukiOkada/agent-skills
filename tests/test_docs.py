@@ -63,12 +63,15 @@ class DocsTests(unittest.TestCase):
     def run_steps(self, steps: list[str], home: Path, cwd: Path) -> list[tuple[str, int]]:
         """Run documented commands in one shell. Returns each step's output and exit status."""
         script = f'[ "$HOME" = "{home}" ] || exit 99\n' + "".join(f"{code}echo @@$?\n" for code in steps)
-        env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        scratch = home.parent / "temporary files"
+        scratch.mkdir(exist_ok=True)
+        env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": str(scratch)}
         proc = subprocess.run(
             ["bash", "-c", script], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120
         )
         results = re.findall(r"(.*?)^@@(\d+)\n", proc.stdout, re.M | re.S)
         self.assertEqual(len(results), len(steps), proc.stdout)
+        self.assertEqual(list(scratch.iterdir()), [], "the trial left temporary files behind")
         return [(output, int(status)) for output, status in results]
 
     def test_getting_started_works_as_shown_and_leaves_nothing(self) -> None:
@@ -91,7 +94,8 @@ class DocsTests(unittest.TestCase):
         self.assertGreater(len(steps), 8)
         results = self.run_steps([code for code, _ in steps], home, repo)
         for (code, expected), (output, status) in zip(steps, results):
-            shown = re.sub(r"\b(lck|tsk)_\w+", r"\1_...", output.replace(str(home), "~"))
+            trial = re.escape(str(root / "temporary files")) + r"/agent-skills\.[a-zA-Z0-9]{10}"
+            shown = re.sub(r"\b(lck|tsk)_\w+", r"\1_...", re.sub(trial, "$demo_home", output))
             with self.subTest(step=code):
                 self.assertEqual(status, 11 if expected and "E_LOCK_CONFLICT" in expected else 0, output)
                 if expected is not None:
@@ -99,10 +103,45 @@ class DocsTests(unittest.TestCase):
         everything = "".join(output for output, _ in results)
         self.assertIn("Demo passed.", everything)
         self.assertIn('"healthy": true', everything)
+        self.assertIn("Done: 2 new, 0 updated, 0 unchanged.", everything)
         self.assertEqual(files(), before)
         self.assertEqual(list(repo.rglob("__pycache__")), [])
 
-    def test_removal_spares_what_was_not_installed_from_here(self) -> None:
+    def test_trial_spares_existing_skills_hub_files_and_profile_links(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        home, repo = root / "home", root / "repo"
+        self.copy_repo(repo, home)
+        for name in (".codex", ".gemini/config", ".local/lib/agent-hub", ".local/state/agent-hub"):
+            (home / name).mkdir(parents=True)
+        (home / ".local/state/agent-hub").chmod(0o700)
+        for name in ("lib", "state"):
+            (home / f".local/{name}/agent-hub/notes.txt").write_text("keep me")
+        for profile in ("primary", "secondary"):
+            links = home / f".local/share/agy-profiles/{profile}/.gemini/config/skills"
+            links.mkdir(parents=True)
+            (links / "mine").symlink_to(home / ".codex")
+        installed = self.run_steps(
+            ['python3 tools/skills_cli.py install --agents codex --skills hub-coord\n'], home, repo
+        )
+        self.assertEqual(installed[0][1], 0)
+
+        def entries():
+            return {p: os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
+                    for p in home.rglob("*")}
+
+        before = entries()
+        page = (REPO_ROOT / "docs/getting-started.md").read_text()
+        steps = [code for kind, code in FENCE.findall(page) if kind == "sh"]
+        results = self.run_steps(steps, home, repo)
+        for output, code in results:
+            self.assertEqual(code, 11 if output.startswith("ERROR [E_LOCK_CONFLICT]") else 0, output)
+        self.assertEqual(sorted(entries()), sorted(before))
+        self.assertEqual(entries(), before)
+        self.assertTrue(all(p.exists() for p in before))
+
+    def test_removal_listing_only_shows_managed_skills(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         home = Path(tmp.name).resolve() / "home"
@@ -116,10 +155,7 @@ class DocsTests(unittest.TestCase):
         listing = next(code for _, code in FENCE.findall(guide.split("## Removing", 1)[1]))
         self.assertEqual(self.run_steps([listing], home, home), [(f"{ours}/.managed-by-agent-skills\n", 0)])
 
-        page = (REPO_ROOT / "docs/getting-started.md").read_text(encoding="utf-8")
-        removal = next(code for _, code in FENCE.findall(page.split("## 5.", 1)[1]))
-        self.assertEqual(self.run_steps([removal], home, home), [("", 0)])
-        self.assertEqual((ours.exists(), own.exists()), (False, True))
+        self.assertTrue(ours.exists() and own.exists())
 
 
 if __name__ == "__main__":

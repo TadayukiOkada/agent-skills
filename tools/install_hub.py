@@ -69,7 +69,7 @@ def plan_runtime(staged: Path, version_dir: Path, force: bool) -> Item:
         item.status = UNCHANGED
     elif os.path.lexists(version_dir):
         item.blocked_by(f"holds a different agent_hub {__version__}, which running sessions may be using", force)
-    item.apply = lambda: replace_path(version_dir, lambda new: shutil.copytree(staged, new))
+    item.apply = lambda: replace_path(item, lambda new: shutil.copytree(staged, new))
     return item
 
 
@@ -94,7 +94,7 @@ def plan_launcher(path: Path, template: str, current: Path, force: bool) -> Item
             item.blocked_by("is not a launcher of agent-hub", force)
     elif os.path.lexists(path):
         item.blocked_by("is not a launcher of agent-hub", force)
-    item.apply = lambda: replace_path(path, write)
+    item.apply = lambda: replace_path(item, write)
     return item
 
 
@@ -110,7 +110,7 @@ def plan_current(link: Path, version_dir: Path, force: bool) -> Item:
             item.blocked_by(f"links to {target}", force)
     elif link.exists():
         item.blocked_by("is not a link", force)
-    item.apply = lambda: replace_path(link, lambda new: new.symlink_to(version_dir))
+    item.apply = lambda: replace_path(item, lambda new: new.symlink_to(version_dir))
     return item
 
 

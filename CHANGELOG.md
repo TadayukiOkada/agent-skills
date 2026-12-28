@@ -17,6 +17,7 @@ The database format is the same as in 0.1.0.
 - Without `--agents`, only agents that have a settings folder in your home are set up. Before, all four were.
 - Every destination is checked first. One conflict stops the whole run, and the exit status is then 1, also for a preview.
 - A skill that you edited or added files to is a conflict, also if it is installed as a link. `--force` keeps a copy of everything it replaces in `~/.local/state/agent-skills/backups/`.
+- The installer rechecks folders during replacement. If a concurrent save prevents a clean swap, it stops and keeps the previous contents.
 - Installations from before this version have no record of their content. They stop once if they differ from the new version; look at the difference, then use `--force`.
 - `--home` also selects where your own settings come from, unless you pass `--overlay-dir`.
 - `install_hub.py` can be repeated, and no longer needs `--force` for an upgrade.
@@ -26,3 +27,4 @@ The database format is the same as in 0.1.0.
 
 - `make smoke-public` checks a clean export of the last commit.
 - A runnable demo, a guide for the first steps, and a reference for the installation.
+- The walkthrough now uses a temporary home and database. The recovery example verifies a fresh copy and keeps the version it replaces.

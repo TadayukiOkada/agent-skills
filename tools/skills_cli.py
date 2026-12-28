@@ -22,6 +22,7 @@ from install_common import (  # noqa: E402
     UNCHANGED,
     UPDATE,
     Item,
+    describe,
     finish_plan,
     is_folder,
     link_target,
@@ -346,8 +347,8 @@ def plan_profile_links(
         elif link.exists():
             item.blocked_by(f"exists and is not a link to {dest}", force)
 
-        def apply(link: Path = link) -> None:
-            replace_path(link, lambda new: new.symlink_to(dest))
+        def apply(item: Item = item) -> None:
+            replace_path(item, lambda new: new.symlink_to(dest))
 
         item.apply = apply
     return items
@@ -391,6 +392,7 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
     if link_root:
         digest = hashlib.sha256(json.dumps(wanted, sort_keys=True).encode("utf-8")).hexdigest()
         snapshot = link_root / digest[:16] / agent / name
+        item.seen[snapshot] = describe(snapshot)
 
     if dest.is_symlink():
         target = link_target(dest)
@@ -435,11 +437,11 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
 
     def apply() -> None:
         if not snapshot:
-            replace_path(dest, copy)
+            replace_path(item, copy)
             return
         if not is_folder(snapshot) or skill_content(snapshot) != wanted:
-            replace_path(snapshot, copy)
-        replace_path(dest, lambda new: new.symlink_to(snapshot))
+            replace_path(item, copy, path=snapshot)
+        replace_path(item, lambda new: new.symlink_to(snapshot))
 
     item.apply = apply
     return item
@@ -618,7 +620,7 @@ def plan_rules(agent: str, text: str, dest: Path, private_hits: int, force: bool
     def write(new: Path) -> None:
         new.write_text(text, encoding="utf-8")
 
-    item.apply = lambda: replace_path(dest, write)
+    item.apply = lambda: replace_path(item, write)
     return item
 
 
