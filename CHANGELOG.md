@@ -6,6 +6,9 @@
   and `make install-all` to work with the combined set. The existing build and install commands
   keep their original scope. See [Local sources](docs/local-sources.md) for migration from
   `--repo-root` and direct loading by an agent.
+- Restore missing local snapshots when the source and build still match. Combined commands
+  report an empty registry and identify invalid skills. Standalone skills may use nested
+  metadata and wrapped descriptions.
 
 ## 0.2.0 (2026-12-27)
 

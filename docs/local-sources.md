@@ -47,6 +47,10 @@ entry if you only have the first folder.
 - Each entry under `skills/` is a directory named after the skill. Use the simple frontmatter
   above or a [manifest](authoring.md) for shared files and per-agent templates. Keep the files
   self-contained. Links, multiply linked files and special files under `skills/` are refused.
+  The installer checks the top-level `name` and `description` with a small standard-library
+  parser. It accepts an indented continuation of a plain description, folded and literal
+  blocks, and ignores nested metadata. It preserves the file and leaves full YAML validation
+  to the consuming agent. Use a block scalar for descriptions with complex punctuation.
 - `agents` is required. It limits all skills in the folder, including newly added skills.
   The optional `targets` map can narrow this list per skill. A manifest can also limit agents.
   If an agent already loads the folder directly, omit it from the list to avoid duplicate skills.
@@ -67,6 +71,12 @@ The list shows the source, skill, format and eligible agents. The plan previews 
 including profile links. A conflict anywhere stops the entire plan before writing. An I/O failure
 during application can leave earlier items installed. See [recovery](installation.md).
 Rerun the plan after an update to confirm the result. Restart the agent session to refresh its list.
+
+If the registry is missing or empty, combined commands report the path they checked and
+continue with the bundled skills. In installation JSON this message appears in `notes.sources`.
+If you expected more sources, check the selected home and its configuration links before applying.
+If a skill is renamed or removed, update any corresponding `targets` entry and check for leftover
+folders in `skills/`. Errors identify the source and skill without printing private file contents.
 
 To limit a combined run, use `make plan SKILLS=build-report AGENTS=codex` and pass the same
 filters to `make install-all`. To work with one source, use its ID.
@@ -108,3 +118,20 @@ python3 tools/skills_cli.py --source team install --skills build-report --adopt
 
 For a combined migration, use `make plan ADOPT=1` followed by `make install-all ADOPT=1`.
 An unmanaged directory or a direct link to the original skill cannot be adopted this way.
+
+## Recovery
+
+- **Missing snapshot.** Run the same installation with `--dry-run`. If the missing target
+  matches the current source ID, resolved root, rendered contents, agent and skill name,
+  the plan shows an update. Applying the plan rebuilds that snapshot and keeps the link.
+  If the source has changed, restore the original revision and symlink mode first.
+  A symlink in the snapshot storage path itself also stops installation. Check that path
+  and its parents, including `~/.local/state`.
+- **Different owner or moved repository.** Restore the original registration and directory
+  if possible. For an intentional switch, inspect the old skill, save any edits and move the
+  installed entry out of the skills directory. For a link, keep its old target as well.
+  Preview the new installation and check the source and destinations.
+- **Unmanaged destination or conflicting profile link.** Inspect the existing entry and
+  move it aside if you intend to replace it. For registered sources these conflicts and
+  changes of owner stay blocked with `--force`. The flag still backs up local edits when
+  updating an installation with a matching owner.

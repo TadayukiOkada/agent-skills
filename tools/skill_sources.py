@@ -37,10 +37,10 @@ def unique_keys(pairs):
     return result
 
 
-def agent_list(values, allowed=SUPPORTED_AGENTS) -> tuple[str, ...]:
+def agent_list(values, label: str, allowed=SUPPORTED_AGENTS) -> tuple[str, ...]:
     if (not isinstance(values, list) or not values or any(a not in allowed for a in values)
             or len(set(values)) != len(values)):
-        raise ValueError("expected a non-empty list of distinct allowed agents in sources.json")
+        raise ValueError(f"sources.json {label}: expected a non-empty list of distinct allowed agents")
     return tuple(values)
 
 
@@ -54,7 +54,12 @@ def read_sources(home: Path, repo: Path, destinations: list[Path]) -> list[Sourc
         return []
     if not path.is_file() or path.resolve().is_relative_to(repo):
         raise ValueError("sources.json must be a local file outside the checkout")
-    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"{path}: invalid JSON at line {error.lineno}, column {error.colno}") from None
+    except UnicodeDecodeError:
+        raise ValueError(f"{path}: expected UTF-8") from None
     if (not isinstance(data, dict) or set(data) != {"version", "sources"}
             or type(data["version"]) is not int or data["version"] != 1 or not isinstance(data["sources"], list)):
         raise ValueError("expected sources.json version 1 with a sources array")
@@ -75,13 +80,14 @@ def read_sources(home: Path, repo: Path, destinations: list[Path]) -> list[Sourc
             raise ValueError(f"{key}: source overlaps the checkout, another source or an installation directory")
         if not (root / "skills").is_dir():
             raise ValueError(f"{key}: missing skills directory")
-        agents = agent_list(entry["agents"])
+        agents = agent_list(entry["agents"], f"{key} agents")
         targets = entry.get("targets", {})
         mode = entry.get("mode", "copy")
         if (mode not in ("copy", "symlink") or not isinstance(targets, dict)
                 or any(not NAME_RE.fullmatch(name) for name in targets)):
             raise ValueError(f"{key}: invalid mode or targets")
-        sources.append(Source(key, root, agents, {k: agent_list(v, agents) for k, v in targets.items()}, mode))
+        limits = {k: agent_list(v, f"{key}/{k} targets", agents) for k, v in targets.items()}
+        sources.append(Source(key, root, agents, limits, mode))
     if sources and any(overlaps(repo, p) for p in reserved):
         raise ValueError("installation directory overlaps the checkout")
     return sources
@@ -95,7 +101,9 @@ def check_tree(source: Source) -> tuple:
             for child in path.iterdir():
                 visit(child)
         elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            raise ValueError(f"{source.id}: links and special files are not allowed under skills/")
+            entry = path.relative_to(skills).parts
+            label = f"{source.id}/{entry[0]}" if entry else source.id
+            raise ValueError(f"{label}: links and special files are not allowed under skills/")
 
     skills = source.root / "skills"
     visit(skills)
