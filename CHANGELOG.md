@@ -12,6 +12,8 @@
 - Keep private code and link text out of validation diagnostics. Reuse snapshot links for
   built-in and registered shared skills when agents use the same skills directory, including
   after narrowing the target list.
+- Validation now rejects unterminated quoted frontmatter values and unexpected text
+  after the closing quote. Escape embedded quotes or use a block description.
 
 ## 0.2.0 (2026-12-27)
 

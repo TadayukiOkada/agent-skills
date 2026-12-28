@@ -358,8 +358,14 @@ class LocalSources(unittest.TestCase):
                 shutil.rmtree(target)
             result = self.install("--force", "--adopt", source="first", rc=1)
             self.assertEqual(result["written"], 0)
+            conflict = next(i for i in result["items"] if i["agent"] == "claude")
+            self.assertIn("snapshot for codex", conflict["reason"])
+            self.assertIn("move this link outside", conflict["reason"])
             self.assertEqual(self.dest.readlink(), target)
             self.assertEqual(target.exists(), not missing)
+        (self.home / ".claude/skills/sample").rename(self.base / "saved-link")
+        self.assertEqual(self.install(source="first")["written"], 2)
+        self.assertEqual(self.install(source="first")["counts"]["unchanged"], 2)
 
     def test_shared_skills_dir_refuses_different_rendered_outputs(self):
         self.set_up_shared_skills_dir()
@@ -376,6 +382,9 @@ class LocalSources(unittest.TestCase):
         self.assertEqual(result["written"], 0)
         self.assertIn("different content", result["items"][1]["reason"])
         self.assertFalse(self.dest.is_symlink())
+        self.install("--agents", "codex", source="first")
+        result = self.install("--agents", "claude", source="first", rc=1)
+        self.assertIn("Include both agents", result["items"][0]["reason"])
 
     def test_restore_stops_if_snapshot_returns_during_install(self):
         self.install(source="second")
@@ -544,6 +553,13 @@ class LocalSources(unittest.TestCase):
                 self.assertTrue(cli.parse_frontmatter(text)["description"].endswith("when: test"))
                 self.install(source="first")
                 self.assertEqual((self.dest / "SKILL.md").read_text(), text)
+
+    def test_unescaped_quote_reports_the_problem_without_echoing_text(self):
+        for value in ("'Don't print private-value'", '"Use "private-value" now"'):
+            (self.plain / "SKILL.md").write_text(f"---\nname: sample\ndescription: {value}\n---\n")
+            error = self.install(source="first", rc=2)["error"]
+            self.assertIn("unexpected text after frontmatter description quote at line 3", error)
+            self.assertNotIn("private-value", error + self.stderr)
 
     def test_bad_frontmatter_identifies_line_without_contents(self):
         for fields, line in (("private-value", 3), ("name: private-value", 3),

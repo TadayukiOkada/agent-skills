@@ -306,7 +306,7 @@ def frontmatter_scalar(key: str, value: str, continuation: list[str], lineno: in
         tail = raw[match.end():]
         for num, part in enumerate(tail.splitlines(), lineno + offset + match[0].count("\n")):
             if part.strip() and not part.lstrip().startswith("#"):
-                raise BundleError(f"invalid frontmatter {key} continuation at line {num}")
+                raise BundleError(f"unexpected text after frontmatter {key} quote at line {num}")
         return " ".join(match[0][1:-1].splitlines())
     parts = []
     for num, part in enumerate(lines, lineno):
@@ -624,7 +624,16 @@ def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path
     # registered root, source ID, content, agent and name can be rebuilt in place.
     restore = bool(source and snapshot and target == snapshot and item.seen[snapshot] == ("nothing",))
     source_snapshot = bool(source and target and target.parent.parent.parent == link_root
-                           and target.parts[-2:] == (snapshot_agent, name))
+                           and target.name == name and target.parent.name in AGENT_INSTALL_REL)
+    if source_snapshot and target.parent.name != snapshot_agent:
+        other = target.parent.name
+        item.status = CONFLICT
+        item.reason = f"link points to a snapshot for {other}. "
+        if location(home / AGENT_INSTALL_REL[other] / name) == location(dest):
+            item.reason += "Include both agents in the plan or separate their skills directories"
+        else:
+            item.reason += "Inspect the snapshot, move this link outside the skills directories and preview again"
+        return item
     if source and target and not restore and not dest.exists():
         item.status = CONFLICT
         if source_snapshot:

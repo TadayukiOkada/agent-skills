@@ -135,6 +135,10 @@ An unmanaged directory or a direct link to the original skill cannot be adopted 
 
 ## Recovery
 
+- **Link to another agent's snapshot.** If the agents still share a directory, include
+  both in the plan or separate the directories. After separating them, check for local
+  edits, keep the snapshot, and move the mismatched link outside all skills directories.
+  Preview again to check that each agent will have its own installation.
 - **Missing snapshot.** Run the same installation with `--dry-run`. If the missing target
   matches the current source ID, resolved root, rendered contents, agent and skill name,
   the plan shows an update. Applying the plan rebuilds that snapshot and keeps the link.
