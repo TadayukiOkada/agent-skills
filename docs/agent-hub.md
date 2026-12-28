@@ -286,16 +286,26 @@ agent-hub restore --from ~/.local/state/agent-hub/backups/backup-<STAMP> --apply
 **MCP tools exposed by `agent-hub-mcp` (26 tools)**:
 `hub_status`, `hub_task_{create,list,show,claim,renew,transition,release,handoff}`, `hub_lock_{check,list}`, `hub_msg_{send,inbox,show,ack,resolve}`, `hub_knowledge_{search,get,add,verify,supersede,conflict,resolve_conflict,promote}`, `hub_drift_{scan,report}`.
 
-## Upgrade and Rollback
+## Upgrade, Rollback and Removal
 
 - **Upgrade**: Pull the updated repository, run `make check`, update installed skills/rules (`make install`, `make install-rules`), and reinstall the runtime:
 
   ```sh
-  python3 tools/install_hub.py --apply --force
+  python3 tools/install_hub.py          # preview
+  python3 tools/install_hub.py --apply
   agent-hub doctor
   ```
 
-- **Rollback**:
+  A new version is copied next to the old one, tried, and only then made current. Your data is not touched, and running MCP servers keep the old version until they restart. If the preview reports a different runtime with the same version number, the checkout was changed without raising `__version__`. `--force` replaces it after keeping a copy in `~/.local/state/agent-skills/backups/`, but sessions that are using it may fail until they restart.
+
+- **Back to an earlier version**, for example `0.1.0` (as long as the release notes do not mention a database change):
+
+  ```sh
+  ls ~/.local/lib/agent-hub
+  ln -sfn ~/.local/lib/agent-hub/v0.1.0 ~/.local/lib/agent-hub/current
+  ```
+
+- **Removal**:
   1. Remove `agent-hub` from your MCP configs and (if used) `site` `capabilities.yaml`.
   2. Remove `~/.local/bin/agent-hub`, `~/.local/bin/agent-hub-mcp`, and `~/.local/lib/agent-hub`.
   3. Remove installed `hub-coord` / `hub-knowledge` skill directories and re-run `make install-rules` from the reverted `rules/`.

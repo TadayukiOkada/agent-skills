@@ -7,6 +7,7 @@ import os
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -305,6 +306,8 @@ class InstallTests(unittest.TestCase):
         self.assertTrue((mine / "SKILL.md").is_file())
         self.assertEqual(os.readlink(profile / "hub-coord"), str(self.home / ".gemini/config/skills/hub-coord"))
         self.assertEqual((elsewhere / "keep.txt").read_text(encoding="utf-8"), "keep")
+        self.assertEqual(Path(f"{report['backup']}{mine}/notes.txt").read_text(encoding="utf-8"), "mine")
+        self.assertEqual(os.readlink(f"{report['backup']}{profile}/hub-coord"), str(elsewhere))
 
     def test_force_removes_read_only_folders(self):
         locked = self.home / ".codex/skills/hub-coord/locked"
@@ -330,21 +333,175 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(os.readlink(profile / "external-agents"), str(self.home / ".gemini/config/skills/external-agents"))
         self.assertEqual(self.install("--agents", "claude,codex,agy", "--skills", "external-agents")["written"], 0)
 
-    def test_update_replaces_only_what_changed_and_names_removed_files(self):
+    def test_update_replaces_only_what_changed(self):
         self.install("--agents", "codex", "--skills", "hub-coord,hub-knowledge")
         dest = self.home / ".codex/skills/hub-coord"
         (dest / "__pycache__").mkdir()  # left behind by running a skill's script; not a change
         self.assertEqual(self.install("--agents", "codex", "--skills", "hub-coord")["counts"]["unchanged"], 1)
-        (dest / "notes.txt").write_text("mine", encoding="utf-8")
+        (dest / "SKILL.md").unlink()  # nothing of the user's is lost by restoring a deleted file
         other = snapshot(self.home / ".codex/skills/hub-knowledge")
         self.change_source()
-        report = self.install("--agents", "codex", "--skills", "hub-coord,hub-knowledge", "--dry-run")
-        self.assertEqual([(i["name"], i["status"], i["reason"]) for i in report["items"]],
-                         [("hub-coord", "update", "removes notes.txt"), ("hub-knowledge", "unchanged", "")])
-        self.install("--agents", "codex", "--skills", "hub-coord,hub-knowledge")
+        report = self.install("--agents", "codex", "--skills", "hub-coord,hub-knowledge")
+        self.assertEqual([i["status"] for i in report["items"]], ["update", "unchanged"])
+        self.assertIsNone(report["backup"])
         self.assertIn("changed in the source", (dest / "SKILL.md").read_text(encoding="utf-8"))
         self.assertEqual(snapshot(self.home / ".codex/skills/hub-knowledge"), other)
         self.assertEqual(sorted(p.name for p in dest.parent.iterdir()), ["hub-coord", "hub-knowledge"])
+
+    # -- the user's own changes ----------------------------------------------------------
+
+    def own_changes(self, dest):
+        def edit():
+            (dest / "SKILL.md").write_text("edited", encoding="utf-8")
+
+        def add():
+            (dest / "own").mkdir()
+            (dest / "own" / "notes.txt").write_text("mine", encoding="utf-8")
+
+        def link():
+            (dest / "SKILL.md").unlink()
+            (dest / "SKILL.md").symlink_to(self.root / "elsewhere.md")
+
+        def mode():
+            (dest / "SKILL.md").chmod(0o755)
+
+        def cache():
+            (dest / "__pycache__").mkdir()
+            (dest / "__pycache__" / "mine.txt").write_text("mine", encoding="utf-8")
+
+        return {"SKILL.md": edit, "own/notes.txt": add, "__pycache__/mine.txt": cache, " SKILL.md": link, "SKILL.md ": mode}
+
+    def test_own_changes_stop_an_update_and_force_keeps_a_copy(self):
+        dest = self.home / ".codex/skills/hub-coord"
+        for install_mode in ("copy", "symlink"):
+            for name, change in self.own_changes(dest).items():
+                with self.subTest(change=name, mode=install_mode):
+                    self.install("--agents", "claude,codex", "--skills", "hub-coord", "--force")
+                    change()
+                    self.change_source()
+                    before = snapshot(self.home)
+                    args = ("--agents", "claude,codex", "--skills", "hub-coord", "--mode", install_mode)
+                    for extra in (["--dry-run"], []):
+                        report = self.install(*args, *extra, rc=1)
+                        self.assertIn(name.strip(), report["items"][1]["reason"])
+                        self.assertEqual(snapshot(self.home), before)
+
+                    preview = self.install(*args, "--force", "--dry-run")
+                    self.assertIn("agent-skills/backups", preview["notes"]["backup"])
+                    self.assertEqual(snapshot(self.home), before)
+                    report = self.install(*args, "--force")
+                    self.assertIn("changed in the source", (dest / "SKILL.md").read_text(encoding="utf-8"))
+                    backup = Path(report["backup"])
+                    self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
+                    # Only what was replaced by force is there, and putting it back restores everything.
+                    self.assertFalse(Path(f"{backup}{self.home}/.claude").exists())
+                    remove(dest)
+                    shutil.copytree(f"{backup}{dest}", dest, symlinks=True)
+                    old = {k: v for k, v in before.items() if k.startswith(".codex/skills/hub-coord/")}
+                    self.assertEqual({k: v for k, v in snapshot(self.home).items() if k in old or k.startswith(".codex/skills/hub-coord/")}, old)
+
+    def test_a_change_that_the_new_version_also_makes_is_no_conflict(self):
+        self.install("--agents", "codex", "--skills", "hub-coord")
+        self.change_source()
+        shutil.copy2(self.repo / "skills/hub-coord/SKILL.md", self.home / ".codex/skills/hub-coord/SKILL.md")
+        self.install("--agents", "codex", "--skills", "hub-coord")
+        self.assertEqual(self.install("--agents", "codex", "--skills", "hub-coord")["counts"]["unchanged"], 1)
+
+    def test_installs_without_a_record(self):
+        # Earlier versions wrote only the skill's name into the marker file.
+        dest = self.home / ".codex/skills/hub-coord"
+        for marker in ("hub-coord\n", "{}", '{"content": 1}', ""):
+            with self.subTest(marker=marker):
+                self.install("--agents", "codex", "--skills", "hub-coord", "--force")
+                (dest / skills_cli.MANAGED_MARKER).write_text(marker, encoding="utf-8")
+                report = self.install("--agents", "codex", "--skills", "hub-coord")
+                self.assertEqual((report["items"][0]["status"], report["backup"]), ("update", None))
+                self.assertIn("record", report["items"][0]["reason"])
+                self.assertEqual(self.install("--agents", "codex", "--skills", "hub-coord")["counts"]["unchanged"], 1)
+
+                (dest / skills_cli.MANAGED_MARKER).write_text(marker, encoding="utf-8")
+                self.change_source()
+                before = snapshot(self.home)
+                report = self.install("--agents", "codex", "--skills", "hub-coord", rc=1)
+                self.assertIn("no record", report["items"][0]["reason"])
+                self.assertEqual(snapshot(self.home), before)
+
+    def test_readme_steps_restore_a_skill(self):
+        self.install("--agents", "codex", "--skills", "hub-coord")
+        dest = self.home / ".codex/skills/hub-coord"
+        (dest / "notes.txt").write_text("mine", encoding="utf-8")
+        before = snapshot(self.home / ".codex")
+        self.change_source()
+        backup = Path(self.install("--agents", "codex", "--skills", "hub-coord", "--force")["backup"])
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+        steps = readme.split("To put a skill back", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
+        self.assertIn("20270101T120000", steps)
+        run = lambda text: subprocess.run(  # noqa: E731
+            ["bash", "-c", text], env={"PATH": os.environ["PATH"], "HOME": str(self.home)}, capture_output=True, text=True, timeout=30
+        )
+        installed = snapshot(self.home / ".codex")
+        self.assertNotEqual(run(steps).returncode, 0)  # a wrong folder removes nothing
+        self.assertEqual(snapshot(self.home / ".codex"), installed)
+        proc = run(steps.replace("20270101T120000", backup.name))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(snapshot(self.home / ".codex"), before)
+
+    def test_an_edit_during_the_installation_is_kept(self):
+        import install_common
+
+        self.install("--agents", "codex", "--skills", "hub-coord")
+        dest = self.home / ".codex/skills/hub-coord"
+        for force in ([], ["--force"]):
+            with self.subTest(force=force):
+                self.change_source()
+                real = install_common.check_items
+
+                def check_then_edit(items, backups):
+                    real(items, backups)
+                    with (dest / "SKILL.md").open("a", encoding="utf-8") as f:
+                        f.write("written meanwhile\n")
+
+                with mock.patch.object(install_common, "check_items", check_then_edit):
+                    report = self.install("--agents", "codex", "--skills", "hub-coord", *force, rc=1)
+                self.assertIn("during the installation", report["error"])
+                self.assertIn("written meanwhile", (dest / "SKILL.md").read_text(encoding="utf-8"))
+
+    def test_a_link_without_a_copy_is_not_replaced(self):
+        dest = self.home / ".codex/skills/hub-coord"
+        dest.parent.mkdir(parents=True)
+        dest.symlink_to(self.root)
+        real = shutil.copy2
+        with mock.patch("shutil.copy2", lambda src, dst, **kw: None if "/backups/" in str(dst) else real(src, dst, **kw)):
+            report = self.install("--agents", "codex", "--skills", "hub-coord", "--force", rc=1)
+        self.assertIn("nothing was changed", report["error"])
+        self.assertEqual(os.readlink(dest), str(self.root))
+
+    def test_nothing_is_replaced_if_no_copy_can_be_kept(self):
+        dest = self.home / ".codex/skills/hub-coord"
+        self.install("--agents", "claude,codex", "--skills", "hub-coord")
+        (dest / "notes.txt").write_text("mine", encoding="utf-8")
+        self.change_source()
+        before = snapshot(self.home / ".codex"), snapshot(self.home / ".claude")
+        args = ("--agents", "claude,codex", "--skills", "hub-coord", "--force")
+        real_copytree = shutil.copytree
+
+        def full_disk(src, dst, **kwargs):
+            real_copytree(src, dst, **kwargs)
+            if "/backups/" in str(dst):
+                Path(dst, "notes.txt").unlink()  # an incomplete copy that raised nothing
+
+        with mock.patch("shutil.copytree", full_disk):
+            report = self.install(*args, rc=1)
+        self.assertEqual((report["written"], report["backup"]), (0, None))
+        self.assertIn("nothing was changed", report["error"])
+        self.assertEqual(list((self.home / skills_cli.BACKUPS_REL).iterdir()), [])  # no incomplete backup
+        self.assertEqual((snapshot(self.home / ".codex"), snapshot(self.home / ".claude")), before)
+
+        shutil.rmtree(self.home / ".local")
+        (self.home / ".local").write_text("a file", encoding="utf-8")
+        report = self.install(*args, rc=1)
+        self.assertIn("no copy of it can be kept", report["items"][1]["reason"])
+        self.assertEqual((snapshot(self.home / ".codex"), snapshot(self.home / ".claude")), before)
 
     def test_links_survive_build_clean_and_later_installs(self):
         skill = self.home / ".codex/skills/hub-coord"
@@ -381,6 +538,8 @@ class InstallTests(unittest.TestCase):
         kept.write_text("a file of mine", encoding="utf-8")
         self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink", rc=1)
         self.assertEqual(kept.read_text(encoding="utf-8"), "a file of mine")
+        report = self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink", "--force")
+        self.assertEqual(Path(f"{report['backup']}{kept}").read_text(encoding="utf-8"), "a file of mine")
 
     def test_no_build_installs_what_was_built(self):
         self.assertIn("make build", self.install("--agents", "codex", "--no-build", rc=2)["error"])

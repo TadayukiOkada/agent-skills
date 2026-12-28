@@ -42,6 +42,9 @@ class RulesTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             return cli.install_rules(REPO_ROOT, self.home, self.overlay, agents, force, dry_run)
 
+    def copies_of(self, path):
+        return [Path(f"{backup}{path}") for backup in sorted((self.home / cli.BACKUPS_REL).iterdir())]
+
     def home_state(self):
         return {str(p): os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None
                 for p in self.home.rglob("*")}
@@ -85,8 +88,8 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(self.install(["claude"], dry_run=True), 1)
         self.assertEqual(self.install(["claude"], force=True), 0)
         self.assertEqual(cli.rules_state(dest), "managed")
-        copies = list(dest.parent.glob("CLAUDE.md.before-agent-skills-*"))
-        self.assertEqual([c.read_text(encoding="utf-8") for c in copies], ["# hand written\n"])
+        self.assertEqual([c.read_text(encoding="utf-8") for c in self.copies_of(dest)], ["# hand written\n"])
+        self.assertEqual([p.name for p in dest.parent.iterdir()], ["CLAUDE.md"])
 
         dest.write_text(dest.read_text(encoding="utf-8") + "\nedited by hand\n", encoding="utf-8")
         self.assertEqual(cli.rules_state(dest), "edited")
@@ -126,18 +129,30 @@ class RulesTests(unittest.TestCase):
                     self.assertEqual(self.home_state(), before)
                 remove(path)
 
-        # --force can keep a copy of a file, but not of a folder.
+        # --force keeps copies: of a folder,
         folder = self.home / ".pi/agent/AGENTS.md"
         folder.mkdir()
         (folder / "notes.txt").write_text("mine", encoding="utf-8")
-        self.assertEqual(self.install(["pi"], force=True), 1)
-        self.assertEqual((folder / "notes.txt").read_text(encoding="utf-8"), "mine")
+        self.assertEqual(self.install(["pi"], force=True), 0)
+        self.assertEqual([(p / "notes.txt").read_text(encoding="utf-8") for p in self.copies_of(folder)], ["mine"])
+        shutil.rmtree(self.home / cli.BACKUPS_REL)
 
-        # It keeps a copy of a profile's own file.
+        # of a link, even to a file that cannot be read,
+        secret = self.home / "secret"
+        secret.write_text("x", encoding="utf-8")
+        secret.chmod(0)
+        shutil.rmtree(folder) if folder.is_dir() else folder.unlink()
+        folder.symlink_to(secret)
+        self.assertEqual(self.install(["pi"]), 1)
+        self.assertEqual(self.install(["pi"], force=True), 0)
+        self.assertEqual([os.readlink(p) for p in self.copies_of(folder)], [str(secret)])
+        shutil.rmtree(self.home / cli.BACKUPS_REL)
+
+        # and of a profile's own file.
         write(profile)
         self.assertEqual(self.install(["agy"], force=True), 0)
         self.assertEqual(profile.resolve(), (self.home / ".gemini/config/AGENTS.md").resolve())
-        self.assertEqual([p.read_text(encoding="utf-8") for p in profile.parent.glob("AGENTS.md.before-*")], ["mine"])
+        self.assertEqual([p.read_text(encoding="utf-8") for p in self.copies_of(profile)], ["mine"])
 
     def test_agents_never_share_a_rules_file_through_links(self):
         # With equal content the link would look fine, until a claude-only rule arrives through it.
@@ -164,12 +179,12 @@ class RulesTests(unittest.TestCase):
         dest.symlink_to(dest.with_name("gone"))
         self.assertEqual(self.install(["claude"], force=True), 0)
         self.assertEqual(cli.rules_state(dest), "managed")
-        with mock.patch.object(cli.time, "strftime", return_value="NOW"):
+        shutil.rmtree(self.home / cli.BACKUPS_REL)
+        with mock.patch("time.strftime", return_value="NOW"):
             for text in ("first", "second"):
                 dest.write_text(text, encoding="utf-8")
                 self.assertEqual(self.install(["claude"], force=True), 0)
-        copies = sorted(p.read_text(encoding="utf-8") for p in dest.parent.glob("CLAUDE.md.before-*"))
-        self.assertEqual(copies, ["first", "second"])
+        self.assertEqual([p.read_text(encoding="utf-8") for p in self.copies_of(dest)], ["first", "second"])
 
     def test_refuses_private_literals_for_cloud_agents(self):
         (self.overlay / "private-literals.txt").write_text("# comment\nsecrethost\n", encoding="utf-8")

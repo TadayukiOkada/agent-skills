@@ -2,7 +2,6 @@
 """Build, validate, and install multi-agent skill bundles and host-wide rules files."""
 
 import argparse
-from collections import Counter
 from dataclasses import dataclass
 import hashlib
 import json
@@ -13,8 +12,24 @@ import re
 import shutil
 import sys
 import tempfile
-import time
-from typing import Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from install_common import (  # noqa: E402
+    BACKUPS_REL,
+    CONFLICT,
+    IGNORED_NAMES,
+    UNCHANGED,
+    UPDATE,
+    Item,
+    finish_plan,
+    is_folder,
+    link_target,
+    location,
+    name_some,
+    replace_path,
+    tree_entries,
+    unusable_parent,
+)
 
 
 SUPPORTED_AGENTS = ("claude", "codex", "agy", "pi")
@@ -34,7 +49,6 @@ NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 MANAGED_MARKER = ".managed-by-agent-skills"
-IGNORED_NAMES = {"__pycache__", ".DS_Store"}
 
 
 @dataclass(frozen=True)
@@ -287,34 +301,9 @@ def validate_dist(dist_dir: Path, specs: list[SkillSpec] | None = None) -> int:
     return checked
 
 
-# ---- Installing: look at every destination first, then write ---------------------------
-#
-# Both install commands work in the same order: choose the agents, describe each destination as
-# an Item without writing anything, and apply the items only if none of them is a conflict.
+# ---- Installing (see install_common.py for how a plan is checked and applied) -----------
 
-NEW, UNCHANGED, UPDATE, CONFLICT = "new", "unchanged", "update", "conflict"
 AGY_PROFILES = ("primary", "secondary")
-
-
-@dataclass
-class Item:
-    """One destination: what is there now, and how to bring it up to date."""
-
-    agent: str
-    name: str
-    kind: str  # "skill", "rules" or "profile-link"
-    path: Path
-    status: str
-    reason: str = ""
-    apply: Callable[[], None] | None = None
-    content: object = None  # what `path` will hold, to compare agents that share a folder
-
-
-def occupied(status_reason: str, force: bool) -> tuple[str, str]:
-    """Something that agent-skills did not put there is in the way."""
-    if force:
-        return UPDATE, f"{status_reason}; will be replaced because of --force"
-    return CONFLICT, f"{status_reason}; move it away, or pass --force to replace it"
 
 
 def choose_agents(home_dir: Path, requested: list[str] | None) -> tuple[list[str], list[str]]:
@@ -330,80 +319,8 @@ def choose_agents(home_dir: Path, requested: list[str] | None) -> tuple[list[str
     return found, [a for a in SUPPORTED_AGENTS if a not in found]
 
 
-def tree_entries(root: Path, prefix: str = "") -> dict[str, tuple]:
-    """Describe a folder's content for comparison, without the caches that running it leaves behind."""
-    entries: dict[str, tuple] = {}
-    for entry in sorted(os.scandir(root), key=lambda e: e.name):
-        if entry.name in IGNORED_NAMES or entry.name.endswith(".pyc"):
-            continue
-        rel = prefix + entry.name
-        if entry.is_symlink():
-            entries[rel] = ("link", os.readlink(entry.path))
-        elif entry.is_dir():
-            entries[rel] = ("dir",)
-            entries.update(tree_entries(Path(entry.path), f"{rel}/"))
-        elif entry.is_file():
-            digest = hashlib.sha256(Path(entry.path).read_bytes()).hexdigest()
-            entries[rel] = ("file", bool(entry.stat().st_mode & 0o100), digest)
-        else:
-            entries[rel] = ("special",)
-    return entries
-
-
-def unusable_parent(path: Path) -> str | None:
-    """Explain why nothing can be written at `path`, judged by its nearest existing parent."""
-    parent = path.parent
-    while not os.path.lexists(parent):
-        parent = parent.parent
-    if not parent.is_dir():
-        return f"{parent} is not a folder"
-    if not os.access(parent, os.W_OK | os.X_OK):
-        return f"no permission to write in {parent}"
-    return None
-
-
-def replace_path(dest: Path, create: Callable[[Path], None]) -> None:
-    """Create the new version next to `dest`, then swap it in. A failure or an interrupt keeps the old version."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=f".{dest.name}.", dir=dest.parent))
-    new, old = work / "new", work / "old"
-    try:
-        create(new)
-        # A file or link is replaced in one step. A folder has to be moved out of the way first.
-        if os.path.lexists(dest) and (is_folder(dest) or is_folder(new)):
-            os.rename(dest, old)
-        os.rename(new, dest)
-    finally:
-        if os.path.lexists(old) and not os.path.lexists(dest):
-            os.rename(old, dest)  # If this fails too, `work` is not removed and still holds the old version.
-        for folder, _, _ in os.walk(work):
-            os.chmod(folder, 0o700)  # A read-only folder in the old version must not block its removal.
-        shutil.rmtree(work)
-
-
-def is_folder(path: Path) -> bool:
-    return path.is_dir() and not path.is_symlink()
-
-
-def location(path: Path) -> Path:
-    """Where `path` really is: links in its parent folders are followed, a link at `path` itself is not."""
-    return Path(os.path.realpath(path.parent)) / path.name
-
-
-def link_target(link: Path) -> Path:
-    return location(link.parent / os.readlink(link))
-
-
-def free_backup_name(path: Path, suffix: str) -> Path:
-    backup, n = path.with_name(path.name + suffix), 1
-    while os.path.lexists(backup):
-        n += 1
-        backup = path.with_name(f"{path.name}{suffix}-{n}")
-    return backup
-
-
 def plan_profile_links(
-    home_dir: Path, agent: str, name: str, rel: Path, dest: Path, force: bool, backup_suffix: str | None = None
+    home_dir: Path, agent: str, name: str, rel: Path, dest: Path, force: bool
 ) -> list[Item]:
     """Each agy profile sees the shared file or folder `dest` through a symlink at <profile>/.gemini/<rel>."""
     if agent != "agy":
@@ -414,31 +331,44 @@ def plan_profile_links(
         if not gemini_dir.is_dir():
             continue
         link = gemini_dir / rel
-        item = Item(agent, name, "profile-link", link, NEW, f"link to {dest}", content=("link", dest))
+        item = Item(agent, name, "profile-link", link, content=("link", dest))
         items.append(item)
-        backup: Path | None = None
         if location(link) == location(dest):
             # The whole folder is shared already: `link` is `dest` itself and must not be replaced.
             item.status, item.reason = UNCHANGED, f"shares {dest.parent}"
             continue
         if link.is_symlink():
-            target = link_target(link)
-            if target == location(dest):
-                item.status, item.reason = UNCHANGED, ""
+            if (target := link_target(link)) == location(dest):
+                item.status = UNCHANGED
             else:
-                item.status, item.reason = occupied(f"links to {target}, not to {dest}", force)
+                item.blocked_by(f"links to {target}, not to {dest}", force)
         elif link.exists():
-            item.status, item.reason = occupied(f"exists and is not a link to {dest}", force)
-            if backup_suffix and link.is_file():
-                backup = free_backup_name(link, backup_suffix)
+            item.blocked_by(f"exists and is not a link to {dest}", force)
 
-        def apply(link: Path = link, backup: Path | None = backup) -> None:
-            if backup:
-                shutil.copy2(link, backup)
+        def apply(link: Path = link) -> None:
             replace_path(link, lambda new: new.symlink_to(dest))
 
         item.apply = apply
     return items
+
+
+def skill_content(folder: Path) -> dict[str, tuple]:
+    return {rel: entry for rel, entry in tree_entries(folder).items() if rel != MANAGED_MARKER}
+
+
+def write_record(folder: Path, name: str) -> None:
+    """Note in the marker file what is installed, so that the next install can tell what the user changed."""
+    record = {"skill": name, "content": skill_content(folder)}
+    (folder / MANAGED_MARKER).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def read_record(folder: Path) -> dict[str, tuple] | None:
+    """Return what was installed, or None if the marker does not say (earlier versions wrote only the name)."""
+    try:
+        content = json.loads((folder / MANAGED_MARKER).read_text(encoding="utf-8"))["content"]
+        return {rel: tuple(entry) for rel, entry in content.items()}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path | None, dist_dir: Path, force: bool) -> Item:
@@ -447,18 +377,14 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
     With `link_root`, the destination becomes a symlink to a snapshot below it. The snapshot's path
     contains a hash of its content, so building or installing never changes a folder in use.
     """
-    wanted = tree_entries(staged)
-    item = Item(agent, name, "skill", dest, NEW, content=wanted)
+    wanted = skill_content(staged)
+    item = Item(agent, name, "skill", dest, content=wanted)
     snapshot: Path | None = None
     if link_root:
         digest = hashlib.sha256(json.dumps(wanted, sort_keys=True).encode("utf-8")).hexdigest()
         snapshot = link_root / digest[:16] / agent / name
 
-    if snapshot and (problem := unusable_parent(snapshot)):
-        item.status, item.reason = CONFLICT, problem
-    elif snapshot and os.path.lexists(snapshot) and not (is_folder(snapshot) and tree_entries(snapshot) == wanted):
-        item.status, item.reason = occupied(f"the linked copy {snapshot} was changed by hand", force)
-    elif dest.is_symlink():
+    if dest.is_symlink():
         target = link_target(dest)
         bundles = target.parent.parent  # <dist>, as earlier versions linked, or <dist>-linked/<hash>
         ours = target.parts[-2:] == (agent, name) and (
@@ -469,17 +395,29 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
         elif ours:
             item.status, item.reason = UPDATE, "" if snapshot else "replaces a link by a copy"
         else:
-            item.status, item.reason = occupied(f"links to {target}", force)
+            item.blocked_by(f"links to {target}", force)
     elif dest.is_dir() and (dest / MANAGED_MARKER).is_file():
-        if snapshot:
+        present, recorded = skill_content(dest), read_record(dest)
+        changed = [rel for rel in present if present[rel] not in ((recorded or {}).get(rel), wanted.get(rel))]
+        if changed and recorded is None:
+            item.blocked_by("differs from this version and has no record of what was installed, so it may hold changes of yours", force)
+        elif changed:
+            item.blocked_by(f"holds changes of yours: {name_some(changed)}", force)
+        elif snapshot:
             item.status, item.reason = UPDATE, "replaces a copy by a link"
+        elif present == wanted and recorded == wanted:
+            item.status = UNCHANGED
         else:
-            present = tree_entries(dest)
-            item.status = UNCHANGED if present == wanted else UPDATE
-            if removed := [rel for rel in present if rel not in wanted]:
-                item.reason = f"removes {', '.join(removed[:5])}{' and more' if len(removed) > 5 else ''}"
+            item.status = UPDATE
+            if recorded is None:
+                item.reason = "adds a record of what is installed"
     elif dest.exists():
-        item.status, item.reason = occupied("exists and was not installed by agent-skills", force)
+        item.blocked_by("exists and was not installed by agent-skills", force)
+
+    if snapshot and (problem := unusable_parent(snapshot)):
+        item.status, item.reason = CONFLICT, problem
+    elif snapshot and os.path.lexists(snapshot) and not (is_folder(snapshot) and skill_content(snapshot) == wanted):
+        item.blocked_by(f"the linked copy {snapshot} was changed by hand", force, snapshot)
 
     def copy(new: Path) -> None:
         shutil.copytree(staged, new, symlinks=True)
@@ -488,7 +426,7 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
         if not snapshot:
             replace_path(dest, copy)
             return
-        if not is_folder(snapshot) or tree_entries(snapshot) != wanted:
+        if not is_folder(snapshot) or skill_content(snapshot) != wanted:
             replace_path(snapshot, copy)
         replace_path(dest, lambda new: new.symlink_to(snapshot))
 
@@ -499,75 +437,6 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
 def linked_root(dist_dir: Path) -> Path:
     """Where symlink installs point. Kept apart from dist/, which every build rewrites."""
     return dist_dir.with_name(f"{dist_dir.name}-linked")
-
-
-def finish_plan(items: list[Item], *, dry_run: bool, as_json: bool, notes: dict[str, str] | None = None) -> int:
-    """Report the plan and, unless it is a preview or has a conflict, carry it out.
-
-    Returns 0 if everything is or could be installed, else 1.
-    """
-    first_at: dict[Path, Item] = {}
-    for item in items:
-        if item.status in (NEW, UPDATE) and (problem := unusable_parent(item.path)):
-            item.status, item.reason = CONFLICT, problem
-        if item.status == CONFLICT or item.apply is None:
-            continue
-        # Folders of different agents or profiles can be one and the same through a symlink.
-        first = first_at.setdefault(location(item.path), item)
-        if first is not item and first.content == item.content:
-            item.status, item.reason = UNCHANGED, f"is the same place as {first.path}"
-        elif first is not item:
-            item.status = CONFLICT
-            item.reason = f"is the same place as {first.path}, which needs different content"
-    conflicts = sum(i.status == CONFLICT for i in items)
-    todo = [i for i in items if i.status in (NEW, UPDATE)]
-    failure = None
-    applied = 0
-    if not conflicts and not dry_run:
-        for item in todo:
-            try:
-                item.apply()
-            except OSError as err:
-                failure = f"{item.path}: {err}"
-                break
-            applied += 1
-
-    ok = not conflicts and failure is None
-    counts = Counter(i.status for i in items)
-    if as_json:
-        report = {
-            "ok": ok,
-            "dry_run": dry_run,
-            "written": applied,
-            "counts": {s: counts[s] for s in (NEW, UPDATE, UNCHANGED, CONFLICT)},
-            "items": [
-                {"agent": i.agent, "name": i.name, "kind": i.kind, "status": i.status, "path": str(i.path), "reason": i.reason}
-                for i in items
-            ],
-            "notes": notes or {},
-        }
-        if failure:
-            report["error"] = failure
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 0 if ok else 1
-
-    for i in items:
-        label = i.name if i.kind != "profile-link" else f"{i.name} (profile)"
-        print(f"{i.status:<10} {i.agent:<7} {label:<28} {i.path}")
-        if i.reason:
-            print(f"{'':<11}{i.reason}")
-    for note in (notes or {}).values():
-        print(note)
-    summary = f"{counts[NEW]} new, {counts[UPDATE]} to update, {counts[UNCHANGED]} unchanged"
-    if conflicts:
-        print(f"REFUSED: {conflicts} conflict(s) ({summary}). Nothing was changed.", file=sys.stderr)
-    elif failure:
-        print(f"FAILED after {applied} of {len(todo)} change(s): {failure}. Fix the cause and run it again.", file=sys.stderr)
-    elif dry_run:
-        print(f"Preview: {summary}. Nothing was changed.")
-    else:
-        print(f"Done: {counts[NEW]} new, {counts[UPDATE]} updated, {counts[UNCHANGED]} unchanged.")
-    return 0 if ok else 1
 
 
 def install_skills(
@@ -617,7 +486,6 @@ def install_skills(
                 shutil.copytree(src, staged, symlinks=True)
                 if links := [rel for rel, entry in tree_entries(staged).items() if entry[0] not in ("file", "dir")]:
                     raise ValueError(f"{src / links[0]} is not a regular file, which no build produces; run `make build`")
-                (staged / MANAGED_MARKER).write_text(f"{spec.name}\n", encoding="utf-8")
                 host_md = overlay_dir / spec.host_overlay / "host.md" if spec.host_overlay else None
                 if host_md and host_md.is_file():
                     if mode == "copy":
@@ -628,12 +496,13 @@ def install_skills(
                         notes[f"overlay_{spec.name}"] = f"references/host.md of {spec.name} links to {host_md}."
                     else:
                         notes[f"overlay_{spec.name}"] = f"Symlink mode does not link references/host.md; the overlay is {host_md}."
+                write_record(staged, spec.name)
 
                 dest = home_dir / AGENT_INSTALL_REL[agent] / spec.name
                 link_root = linked_root(dist_dir) if mode == "symlink" else None
                 items.append(plan_skill(agent, spec.name, staged, dest, link_root, dist_dir, force))
                 items += plan_profile_links(home_dir, agent, spec.name, Path("config/skills") / spec.name, dest, force)
-        return finish_plan(items, dry_run=dry_run, as_json=as_json, notes=notes)
+        return finish_plan(items, home_dir=home_dir, dry_run=dry_run, as_json=as_json, notes=notes)
 
 
 # ---- Host-wide rules files (CLAUDE.md / AGENTS.md) ----------------------------------
@@ -714,9 +583,8 @@ def build_rules(repo_root: Path, overlay_dir: Path, dist_dir: Path, agents: list
     return out
 
 
-def plan_rules(agent: str, text: str, dest: Path, private_hits: int, force: bool, backup_suffix: str) -> Item:
-    item = Item(agent, "rules", "rules", dest, NEW, content=text)
-    state = rules_state(dest)
+def plan_rules(agent: str, text: str, dest: Path, private_hits: int, force: bool) -> Item:
+    item = Item(agent, "rules", "rules", dest, content=text)
     if private_hits:
         item.status = CONFLICT
         item.reason = (
@@ -724,33 +592,22 @@ def plan_rules(agent: str, text: str, dest: Path, private_hits: int, force: bool
             "every session; move them to the claude-only site rules"
         )
         return item
-    backup: Path | None = None
-    if dest.is_symlink():
+    state = "link" if dest.is_symlink() else rules_state(dest)
+    if state == "link":
         # Never accept a link, whatever it shows now: through a link to another agent's rules, this
         # agent would later see content that is checked for the other agent only.
-        item.status, item.reason = occupied(f"is a link to {link_target(dest)}", force)
-    elif os.path.lexists(dest) and not dest.is_file():
-        item.status, item.reason = CONFLICT, "exists and is not a file; move it away"
+        item.blocked_by(f"is a link to {link_target(dest)}", force)
+    elif state == "edited":
+        item.blocked_by("was edited by hand since it was generated; put the change into rules/", force)
+    elif state == "unmanaged":
+        item.blocked_by("was not generated by agent-skills; put its content into rules/", force)
     elif state == "managed":
         item.status = UNCHANGED if dest.read_text(encoding="utf-8") == text else UPDATE
-    elif state != "absent":
-        why = "was edited by hand since it was generated; put the change into rules/"
-        if state == "unmanaged":
-            why = "was not generated by agent-skills; put its content into rules/"
-        item.status, item.reason = occupied(why, force)
-    if item.status == UPDATE and state != "managed" and dest.is_file():
-        backup = free_backup_name(dest, backup_suffix)
-        item.reason += f" (copy: {backup})"
 
     def write(new: Path) -> None:
         new.write_text(text, encoding="utf-8")
 
-    def apply() -> None:
-        if backup:
-            shutil.copy2(dest, backup)
-        replace_path(dest, write)
-
-    item.apply = apply
+    item.apply = lambda: replace_path(dest, write)
     return item
 
 
@@ -764,21 +621,20 @@ def install_rules(
     as_json: bool = False,
 ) -> int:
     """Write each agent's host-wide rules file. Refuses to replace a file that was not
-    generated here, or a generated one edited since, unless --force (then it keeps a copy)."""
+    generated here, or a generated one edited since, unless --force is given."""
     agents, not_found = choose_agents(home_dir, agents)
     notes = {}
     if not_found:
         notes["agents_not_found"] = f"No folder for {', '.join(not_found)} in {home_dir}; name them with --agents to set them up."
-    backup_suffix = f".before-agent-skills-{time.strftime('%Y%m%dT%H%M%S')}"
     literals = private_literals(overlay_dir)
     items: list[Item] = []
     for agent in agents:
         text = render_rules(repo_root, overlay_dir, agent)
         dest = home_dir / RULES_INSTALL_REL[agent]
         hits = sum(lit.lower() in text.lower() for lit in literals) if agent in RULES_DENYLIST_CHECKED else 0
-        items.append(plan_rules(agent, text, dest, hits, force, backup_suffix))
-        items += plan_profile_links(home_dir, agent, "rules", Path("config/AGENTS.md"), dest, force, backup_suffix)
-    return finish_plan(items, dry_run=dry_run, as_json=as_json, notes=notes)
+        items.append(plan_rules(agent, text, dest, hits, force))
+        items += plan_profile_links(home_dir, agent, "rules", Path("config/AGENTS.md"), dest, force)
+    return finish_plan(items, home_dir=home_dir, dry_run=dry_run, as_json=as_json, notes=notes)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -797,6 +653,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--dist", type=Path)
 
     exit_help = "Exit status: 0 installed or installable, 1 a conflict or a failed write, 2 invalid arguments."
+    force_help = f"Replace what would be a conflict, after copying it to ~/{BACKUPS_REL}"
     agents_help = "Comma-separated target agents (default: those with a configuration folder in the home)"
     p_inst = sub.add_parser("install", help="Install skills into agent directories", epilog=exit_help)
     p_inst.add_argument("--dist", type=Path)
@@ -806,7 +663,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="symlink is for developing skills: it links to a snapshot in <dist>-linked/")
     p_inst.add_argument("--overlay-dir", type=Path, default=Path.home() / ".config" / "agent-skills")
     p_inst.add_argument("--home", type=Path, default=Path.home())
-    p_inst.add_argument("--force", action="store_true", help="Replace what is in the way of an installation")
+    p_inst.add_argument("--force", action="store_true", help=force_help)
     p_inst.add_argument("--dry-run", action="store_true", help="Show what would happen and change nothing")
     p_inst.add_argument("--no-build", action="store_true", help="Install what `build` left in dist/")
     p_inst.add_argument("--json", dest="as_json", action="store_true", help="Report as JSON")
@@ -820,7 +677,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ri.add_argument("--agents", help=agents_help)
     p_ri.add_argument("--overlay-dir", type=Path, default=Path.home() / ".config" / "agent-skills")
     p_ri.add_argument("--home", type=Path, default=Path.home())
-    p_ri.add_argument("--force", action="store_true", help="Replace files in the way, keeping a copy next to them")
+    p_ri.add_argument("--force", action="store_true", help=force_help)
     p_ri.add_argument("--dry-run", action="store_true", help="Show what would happen and change nothing")
     p_ri.add_argument("--json", dest="as_json", action="store_true", help="Report as JSON")
     return parser

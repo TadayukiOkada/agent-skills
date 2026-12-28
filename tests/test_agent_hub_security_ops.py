@@ -291,7 +291,7 @@ class AgentHubSecurityAndOpsTests(unittest.TestCase):
             text=True,
             check=True,
         )
-        self.assertIn("WOULD INSTALL", proc_dry.stdout)
+        self.assertIn("Nothing was changed", proc_dry.stdout)
         self.assertFalse((fake_home / ".local" / "bin" / "agent-hub").exists())
 
         # Apply installer builds immutable versioned copy + launchers.

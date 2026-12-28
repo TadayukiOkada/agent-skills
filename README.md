@@ -23,6 +23,7 @@ The repository keeps common instructions, scripts, and references in one place, 
 │   └── site-capabilities/      # Site resource contract (confidential, backup, tmp-ledger, hosts, gpu-lease)
 ├── tests/                      # Build, launcher, rules, handoff, agent-hub, and public-hygiene tests
 └── tools/
+    ├── install_common.py       # Shared by the installers: check every destination, keep copies, then write
     ├── install_hub.py          # Versioned installer for agent-hub and agent-hub-mcp launchers
     └── skills_cli.py           # Pure-stdlib build, validate, and install CLI for skills & rules
 ```
@@ -71,7 +72,18 @@ make install-dry-run AGENTS=codex SKILLS=hub-coord,hub-knowledge
 make install AGENTS=codex SKILLS=hub-coord,hub-knowledge
 ```
 
-Every destination is checked before the first one is written. If a folder, file, or link that was not installed from here is in the way, nothing at all is changed: move it away, or pass `FORCE=1` to replace it (**this deletes what was there**). An update replaces the whole skill folder, so keep your own notes outside it; the preview lists files that would be removed. The exit status of `tools/skills_cli.py` is 0 if everything is or could be installed, 1 for a conflict or a failed write, and 2 for invalid arguments; `--json` prints the same report for scripts.
+Every destination is checked before the first one is written. If a folder, file, or link that was not installed from here is in the way, nothing at all is changed: move it away, or pass `FORCE=1` to replace it. The same goes for a skill that you edited or added files to: each installation records what it wrote, so an update stops instead of discarding your changes.
+
+`FORCE=1` first copies everything that was a conflict to a new folder in `~/.local/state/agent-skills/backups/`, readable only by you, and changes nothing if that fails. (Skills without changes of yours are updated without a copy.) Below that folder, the copies have their full original path. To put a skill back, use the folder that was printed:
+
+```sh
+BACKUP=~/.local/state/agent-skills/backups/20270101T120000
+ls "$BACKUP$HOME/.codex/skills/hub-coord" &&
+  rm -r ~/.codex/skills/hub-coord &&
+  cp -a "$BACKUP$HOME/.codex/skills/hub-coord" ~/.codex/skills/
+```
+
+Backups are never deleted for you. The exit status of `tools/skills_cli.py` is 0 if everything is or could be installed, 1 for a conflict or a failed write, and 2 for invalid arguments; `--json` prints the same report for scripts.
 
 ### 2. Install Host-Wide Rules
 
@@ -89,13 +101,13 @@ make install-rules
 | `agy` | `~/.gemini/config/AGENTS.md` (linked by each `agy` profile) |
 | `pi` | `~/.pi/agent/AGENTS.md` (standalone `pi`, and inherited by `agentiac code` when configured) |
 
-Without `AGENTS`, only agents that already have a configuration folder get a rules file. Each generated file carries a SHA-256 header marker; install refuses to overwrite unmanaged or hand-edited files unless `FORCE=1` (keeping a timestamped backup). Codex, `agy`, and `pi` outputs are checked against `~/.config/agent-skills/private-literals.txt`; keep Claude-only host details in the overlay's `claude.md`. Always edit sources rather than generated files.
+Without `AGENTS`, only agents that already have a configuration folder get a rules file. Each generated file carries a SHA-256 header marker; install refuses to overwrite unmanaged or hand-edited files unless `FORCE=1` (which keeps a copy in the same backup folder). Codex, `agy`, and `pi` outputs are checked against `~/.config/agent-skills/private-literals.txt`; keep Claude-only host details in the overlay's `claude.md`. Always edit sources rather than generated files.
 
 ### 3. Install and Initialize `agent-hub` (Optional)
 
 ```sh
 python3 tools/install_hub.py          # dry-run preview
-python3 tools/install_hub.py --apply  # install ~/.local/lib/agent-hub/v<ver> and ~/.local/bin/agent-hub{,-mcp}
+python3 tools/install_hub.py --apply  # install ~/.local/lib/agent-hub/v<ver> and ~/.local/bin/agent-hub{,-mcp}; safe to repeat
 agent-hub init                        # initialize ~/.local/state/agent-hub/hub.sqlite3 (0700/0600)
 agent-hub doctor                      # verify permissions, SQLite integrity, and FTS5 sync
 agent-hub status                      # check counts and backup health
