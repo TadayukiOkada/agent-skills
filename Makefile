@@ -3,7 +3,7 @@ AGENTS ?= claude,codex,agy,pi
 MODE ?= copy
 FORCE ?= 0
 
-.PHONY: build check install-dry-run install build-rules install-rules-dry-run install-rules clean
+.PHONY: build check demo install-dry-run install build-rules install-rules-dry-run install-rules clean
 
 build:
 	$(PYTHON) tools/skills_cli.py build
@@ -12,6 +12,9 @@ check:
 	$(PYTHON) tools/skills_cli.py build
 	$(PYTHON) tools/skills_cli.py validate
 	$(PYTHON) -m unittest discover -s tests -v
+
+demo:
+	$(PYTHON) -B examples/hub-demo/demo.py
 
 install-dry-run:
 	$(PYTHON) tools/skills_cli.py install --agents $(AGENTS) --mode $(MODE) --dry-run

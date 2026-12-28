@@ -12,6 +12,8 @@ The repository keeps common instructions, scripts, and references in one place, 
 ├── docs/
 │   ├── agent-hub.md            # agent-hub setup, daily usage, MCP, backup & recovery guide
 │   └── authoring.md            # Skill structure, metadata, and public-hygiene guide
+├── examples/
+│   └── hub-demo/               # Runnable demo: two sessions, one shared resource
 ├── rules/                      # General host-wide rules (common.md + per-agent claude/codex/agy/pi.md)
 ├── skills/
 │   ├── external-agents/        # Delegate bounded work across claude, codex, agy, and agentiac
@@ -35,6 +37,16 @@ The repository keeps common instructions, scripts, and references in one place, 
 | `hub-coord` | `shared` | `claude`, `codex`, `agy`, `pi` | Multi-agent task claiming with coupled scope locks, atomic handoffs, structured messages, and artifacts. |
 | `hub-knowledge` | `shared` | `claude`, `codex`, `agy`, `pi` | Cross-project knowledge search, Hub-verified evidence, `supersede`, conflict resolution, drift scans, and recovery. |
 | `agent_hub` | runtime | CLI + MCP stdio | Zero-daemon local SQLite store (`~/.local/state/agent-hub/hub.sqlite3`) exposed via `agent-hub`, `site hub`, and `agent-hub-mcp` (26 tools). |
+
+## Try It First
+
+See how two sessions share one resource through `agent-hub`. This needs only Python 3.10+ on Linux: nothing is installed, no agent or model is called, and the temporary database is removed at the end.
+
+```sh
+python3 -B examples/hub-demo/demo.py
+```
+
+[examples/hub-demo](examples/hub-demo/README.md) shows the expected output and explains it.
 
 ## Setup & Quickstart
 

@@ -22,6 +22,8 @@ Project Markdown files (`HANDOFF.md`, ADRs, `FINDINGS.md`) remain the canonical 
 - Python 3.10+ (standard library only for runtime; `pyyaml` only for `make check` in this repository).
 - Optional: a local `site` dispatcher (see `skills/site-capabilities`) that provides `site confidential check --for agents` and `site hub <op>`.
 
+To see a conflict and its release before installing anything, run the [two-session demo](../examples/hub-demo/README.md).
+
 ## Setup
 
 ### 1. Install Shared Skills and Host-Wide Rules
