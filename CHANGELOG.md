@@ -25,6 +25,7 @@ The database format is the same as in 0.1.0.
 
 ### Documentation
 
+- The README separates preview from installation. Setup stops on failure and initializes the hub from the checkout even when a profile changes `HOME`.
 - `make smoke-public` checks a clean export of the last commit.
 - A runnable demo, a guide for the first steps, and a reference for the installation.
 - The walkthrough now uses a temporary home and database. The recovery example verifies a fresh copy and keeps the version it replaces.

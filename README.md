@@ -28,17 +28,28 @@ As soon as the first session is done, the second one gets the resource. [The dem
 
 ## Set it up
 
-[Getting started](docs/getting-started.md) lets you try the hub and two skills in a temporary folder first. To install them for your own agents:
+[Getting started](docs/getting-started.md) lets you try the hub and two skills in a temporary folder. For a permanent installation, check the [SQLite requirements](docs/agent-hub.md#prerequisites) and run the following blocks from the root of the clone.
+
+The skills go to agents with settings folders in `$HOME`. To [choose agents](docs/installation.md#choosing-agents-and-skills), add the same option (such as `--agents codex`) to both `skills_cli.py` commands.
+
+Preview the destinations without changing your files or database.
 
 ```sh
-python3 tools/install_hub.py --apply
-~/.local/bin/agent-hub init
-python3 tools/skills_cli.py install --skills hub-coord,hub-knowledge
+python3 tools/install_hub.py &&
+  python3 tools/skills_cli.py install --skills hub-coord,hub-knowledge --dry-run
 ```
 
-`init` creates the hub's database, or keeps the one you have. Your agents also need `~/.local/bin` on their `PATH`.
+If the preview succeeds and the paths look right, run this block together. It stops at the first failure.
 
-Leave out `--apply`, or add `--dry-run` to the last command, to see first what would change. Both installers check every destination before they write anything. If something that is not theirs is in the way, or if you edited an installed skill, they stop and leave everything as it was. See [Installation](docs/installation.md) for what goes where, updates, and how to go back.
+```sh
+python3 tools/install_hub.py --apply &&
+  python3 -B -m agent_hub init &&
+  python3 tools/skills_cli.py install --skills hub-coord,hub-knowledge
+```
+
+`init` runs from the checkout and creates the database if needed. The hub uses your login home even when a profile changes `$HOME`. Put the absolute directory shown for the `agent-hub` launcher first on your agents' `PATH`, then [verify the hub](docs/agent-hub.md#2-initialize-and-verify-the-database) with `agent-hub doctor`.
+
+Each installer checks its own destinations before writing. A skill conflict leaves the hub installed. See [Installation](docs/installation.md) for updates and recovery.
 
 ## What works, and what it needs
 

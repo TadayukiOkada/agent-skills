@@ -28,12 +28,15 @@ Project Markdown files (`HANDOFF.md`, ADRs, `FINDINGS.md`) remain the canonical 
 
 ### 1. Install the Runtime
 
+Preview with `python3 tools/install_hub.py`. If the preview succeeds and the destinations look right, install the runtime.
+
 ```sh
-python3 tools/install_hub.py          # preview
 python3 tools/install_hub.py --apply
 ```
 
-This copies the package to `~/.local/lib/agent-hub/v<version>`, writes the launchers `~/.local/bin/agent-hub` and `~/.local/bin/agent-hub-mcp`, and finally points `~/.local/lib/agent-hub/current` to the new version. Running it again changes nothing. For the hub, `~` denotes the login user's home. If your profile sets a different `HOME`, use the launcher's absolute directory printed by the installer in place of `$HOME/.local/bin` below.
+If installation fails, stop here. An existing command with the same name may belong to another program.
+
+A successful installation copies the package to `~/.local/lib/agent-hub/v<version>`, writes the launchers `~/.local/bin/agent-hub` and `~/.local/bin/agent-hub-mcp`, and finally points `~/.local/lib/agent-hub/current` to the new version. Running it again changes nothing. For the hub, `~` denotes the login user's home. If your profile sets a different `HOME`, use the launcher's absolute directory printed by the installer in place of `$HOME/.local/bin` below.
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"   # add this to your shell's startup file
@@ -42,17 +45,24 @@ export PATH="$HOME/.local/bin:$PATH"   # add this to your shell's startup file
 ### 2. Initialize and Verify the Database
 
 ```sh
-agent-hub init
-agent-hub doctor
-agent-hub status
+agent-hub init &&
+  agent-hub doctor &&
+  agent-hub status
 ```
 
-`doctor` verifies directory/file permissions (`0700`/`0600`), SQLite integrity, that the search index has an entry for every finding, and artifact hashes.
+Look for `"healthy": true` in the `doctor` output. It checks permissions (`0700`/`0600`), SQLite integrity and artifact hashes, and compares the number of search index entries with the number of findings.
 
 ### 3. Install the Skills
 
+Preview the skills first.
+
 ```sh
 python3 tools/skills_cli.py install --skills hub-coord,hub-knowledge --dry-run
+```
+
+If the preview succeeds and lists the agents you want, install the skills.
+
+```sh
 python3 tools/skills_cli.py install --skills hub-coord,hub-knowledge
 ```
 

@@ -9,7 +9,7 @@ There are three independent parts. Install only what you need.
 | Part | Command | Written to |
 | --- | --- | --- |
 | Skills | `python3 tools/skills_cli.py install` | `~/.claude/skills/`, `~/.codex/skills/`, `~/.gemini/config/skills/`, `~/.pi/agent/skills/` |
-| Hub | `python3 tools/install_hub.py --apply` | `~/.local/lib/agent-hub/`, `~/.local/bin/agent-hub`, `~/.local/bin/agent-hub-mcp` |
+| Hub | `python3 tools/install_hub.py --apply`, then [set up the launcher and initialize the database](agent-hub.md#1-install-the-runtime) | `~/.local/lib/agent-hub/`, `~/.local/bin/agent-hub`, `~/.local/bin/agent-hub-mcp` |
 | Host-wide rules | `python3 tools/skills_cli.py install-rules` | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.pi/agent/AGENTS.md` |
 
 `agy` can have several account profiles, each with its own home in `~/.local/share/agy-profiles/`. They get links to the skills and rules in `~/.gemini/config/`.

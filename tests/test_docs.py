@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -107,24 +108,82 @@ class DocsTests(unittest.TestCase):
         self.assertEqual(files(), before)
         self.assertEqual(list(repo.rglob("__pycache__")), [])
 
-    def test_readme_setup_leaves_a_working_hub(self) -> None:
+    def readme_setup(self, *, profile: bool = False) -> tuple[Path, Path, Path, list[str]]:
+        """Use the README's shell blocks intact, as a reader pasting them into Bash would."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
-        home, repo = root / "home", root / "repo"
-        self.copy_repo(repo, home)
+        login, repo = root / "login home", root / "repo"
+        home = root / "profile" if profile else login
+        self.copy_repo(repo, login)
         (home / ".codex").mkdir(parents=True)
         page = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        ((_, commands),) = FENCE.findall(page.split("## Set it up", 1)[1].split("\n## ", 1)[0])
-        # One step per command, so that a failure is not hidden by the command after it.
-        setup = commands.splitlines(keepends=True)
+        section = page.split("## Set it up", 1)[1].split("\n## ", 1)[0]
+        return repo, login, home, [code for kind, code in FENCE.findall(section) if kind == "sh"]
+
+    def other_launcher(self, home: Path) -> Path:
+        """Leave a marker if setup invokes an unrelated command, even if it exits successfully."""
+        launcher = home / ".local/bin/agent-hub"
+        launcher.parent.mkdir(parents=True)
+        launcher.write_text('#!/bin/sh\ntouch "$HOME/other-called"\n', encoding="utf-8")
+        launcher.chmod(0o755)
+        return home / "other-called"
+
+    def test_readme_preview_changes_nothing(self) -> None:
+        repo, login, home, blocks = self.readme_setup(profile=True)
+        self.assertEqual(len(blocks), 2, "expected a preview and a separate installation block")
+        preview, _ = blocks
+        (output, status), = self.run_steps([preview], home, repo)
+        self.assertEqual(status, 0, output)
+        self.assertIn(f"{login}/.local/bin/agent-hub", output)
+        self.assertIn(f"{home}/.codex/skills/hub-coord", output)
+        self.assertEqual(list(repo.rglob("__pycache__")), [])
+        self.assertFalse(login.exists())
+        self.assertEqual(list(home.rglob("*")), [home / ".codex"])
+
+    def test_readme_setup_leaves_a_working_hub(self) -> None:
+        repo, _, home, blocks = self.readme_setup()
+        setup = blocks[-1]
         first_task = '"$HOME/.local/bin/agent-hub" task create --project notes --title "First task" --actor codex\n'
         count = '"$HOME/.local/bin/agent-hub" task list --project notes | grep -c \'"task_id"\'\n'
-        # Following the page again keeps the database.
-        results = self.run_steps([*setup, first_task, *setup, count], home, repo)
+        results = self.run_steps([setup, first_task, setup, count], home, repo)
         self.assertEqual([status for _, status in results], [0] * len(results), results)
         self.assertEqual(results[-1][0], "1\n")
         self.assertTrue((home / ".codex/skills/hub-coord/SKILL.md").is_file())
+
+    def test_readme_setup_uses_login_hub_in_a_profile(self) -> None:
+        repo, login, home, blocks = self.readme_setup(profile=True)
+        marker = self.other_launcher(home)
+        doctor = f'{shlex.quote(str(login / ".local/bin/agent-hub"))} doctor\n'
+        setup, check = self.run_steps([blocks[-1], doctor], home, repo)
+        self.assertFalse(marker.exists())
+        self.assertEqual(setup[1], 0, setup)
+        self.assertEqual(check[1], 0, check)
+        self.assertIn('"healthy": true', check[0])
+        self.assertTrue((login / ".local/state/agent-hub/hub.sqlite3").is_file())
+        self.assertFalse((home / ".local/state/agent-hub").exists())
+        for name in ("hub-coord", "hub-knowledge"):
+            self.assertTrue((home / ".codex/skills" / name / "SKILL.md").is_file())
+
+    def test_readme_setup_stops_on_launcher_conflict(self) -> None:
+        repo, _, home, blocks = self.readme_setup()
+        marker = self.other_launcher(home)
+        (output, status), = self.run_steps([blocks[-1]], home, repo)
+        self.assertFalse(marker.exists())
+        self.assertEqual(status, 1, output)
+        self.assertFalse((home / ".local/state/agent-hub").exists())
+        self.assertFalse((home / ".codex/skills").exists())
+
+    def test_readme_setup_stops_if_init_fails(self) -> None:
+        repo, _, home, blocks = self.readme_setup()
+        state = home / ".local/state/agent-hub"
+        state.parent.mkdir(parents=True)
+        state.write_text("occupied", encoding="utf-8")
+        (output, status), = self.run_steps([blocks[-1]], home, repo)
+        self.assertTrue((home / ".local/bin/agent-hub").is_file())
+        self.assertEqual(status, 17, output)
+        self.assertEqual(state.read_text(encoding="utf-8"), "occupied")
+        self.assertFalse((home / ".codex/skills").exists())
 
     def test_trial_spares_existing_skills_hub_files_and_profile_links(self) -> None:
         tmp = tempfile.TemporaryDirectory()
