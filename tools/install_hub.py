@@ -19,6 +19,7 @@ import tempfile
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(REPO_ROOT), str(REPO_ROOT / "tools")]
+sys.dont_write_bytecode = True  # a preview changes nothing, not even this checkout
 from agent_hub import __version__  # noqa: E402
 from agent_hub.security import login_home  # noqa: E402
 from install_common import (  # noqa: E402
@@ -120,6 +121,8 @@ def install_hub(*, home_dir: Path | None = None, apply: bool = False, force: boo
     version_dir = lib_root / f"v{__version__}"
     current = lib_root / "current"
     notes = {}
+    if home_dir is None and Path.home().resolve() != home:
+        notes["home"] = f"This is the home of your login user; HOME is {Path.home()}. Choose another one with --home."
     if str(bin_dir) not in os.environ.get("PATH", "").split(os.pathsep):
         notes["path"] = f"{bin_dir} is not on PATH; add it, or start agent-hub by its full path."
     with tempfile.TemporaryDirectory(prefix="agent-hub-") as tmp:

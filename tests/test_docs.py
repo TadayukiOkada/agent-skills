@@ -1,0 +1,126 @@
+"""Keep the documentation true: links resolve, names exist, and the first steps work as shown."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+# Links in skills/ are checked in the built bundles by `skills_cli.py validate`.
+PAGES = [*REPO_ROOT.glob("*.md"), *(p for name in ("docs", "examples", "rules") for p in (REPO_ROOT / name).rglob("*.md"))]
+FENCE = re.compile(r"^ *```(\w*)\n(.*?)^ *```$", re.M | re.S)
+
+
+def anchors(page: Path) -> set[str]:
+    """The anchors that GitHub gives to a page's headings."""
+    text = FENCE.sub("", page.read_text(encoding="utf-8"))
+    titles = re.findall(r"^#+ (.+)$", text, re.M)
+    return {re.sub(r"[^\w\- ]", "", t.strip().lower()).replace(" ", "-") for t in titles}
+
+
+class DocsTests(unittest.TestCase):
+    def test_links_resolve(self) -> None:
+        broken = []
+        for page in PAGES:
+            text = FENCE.sub("", page.read_text(encoding="utf-8"))
+            for target in re.findall(r"\]\(([^)\s]+)\)", text):
+                path, _, anchor = target.partition("#")
+                if "://" in target:
+                    continue
+                dest = (page.parent / path) if path else page
+                if not dest.exists() or (anchor and anchor not in anchors(dest)):
+                    broken.append(f"{page.relative_to(REPO_ROOT)}: {target}")
+        self.assertEqual(broken, [])
+
+    def test_named_targets_and_skills_exist(self) -> None:
+        makefile = (REPO_ROOT / "Makefile").read_text(encoding="utf-8")
+        text = "\n".join(p.read_text(encoding="utf-8") for p in PAGES)
+        targets = set(re.findall(r"(?:^|`)make ([a-z][a-z-]*)", text, re.M))
+        self.assertIn("install-dry-run", targets)
+        self.assertEqual([t for t in targets if f"\n{t}:" not in makefile], [])
+        table = (REPO_ROOT / "README.md").read_text(encoding="utf-8").split("## What works", 1)[1].split("\n## ", 1)[0]
+        skills = {p.parent.name for p in (REPO_ROOT / "skills").glob("*/skill.json")}
+        self.assertEqual({s for s in skills if f"`{s}`" not in table}, set())
+
+    def test_readme_quotes_the_demo(self) -> None:
+        quoted = re.search(r"```text\n(3\. .*?)```", (REPO_ROOT / "README.md").read_text(encoding="utf-8"), re.S)
+        self.assertIn(quoted.group(1), (REPO_ROOT / "examples/hub-demo/README.md").read_text(encoding="utf-8"))
+
+    def copy_repo(self, repo: Path, home: Path) -> None:
+        """Copy the tools, and make the login user's home, which the hub uses whatever HOME says, the sandbox."""
+        for name in ("agent_hub", "examples", "skills", "tools"):
+            shutil.copytree(REPO_ROOT / name, repo / name, ignore=shutil.ignore_patterns("__pycache__"))
+        security = repo / "agent_hub/security.py"
+        code, found = re.subn(r"pwd\.getpwuid\(os\.getuid\(\)\)\.pw_dir", lambda _: repr(str(home)), security.read_text(encoding="utf-8"))
+        self.assertEqual(found, 1)
+        security.write_text(code, encoding="utf-8")
+
+    def run_steps(self, steps: list[str], home: Path, cwd: Path) -> list[tuple[str, int]]:
+        """Run documented commands in one shell. Returns each step's output and exit status."""
+        script = f'[ "$HOME" = "{home}" ] || exit 99\n' + "".join(f"{code}echo @@$?\n" for code in steps)
+        env = {"HOME": str(home), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        proc = subprocess.run(
+            ["bash", "-c", script], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120
+        )
+        results = re.findall(r"(.*?)^@@(\d+)\n", proc.stdout, re.M | re.S)
+        self.assertEqual(len(results), len(steps), proc.stdout)
+        return [(output, int(status)) for output, status in results]
+
+    def test_getting_started_works_as_shown_and_leaves_nothing(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        home, repo = root / "home", root / "repo"
+        self.copy_repo(repo, home)
+        for name in (".codex/config.toml", ".codex/skills/own/SKILL.md", ".local/bin/other", ".local/state/other/data"):
+            (home / name).parent.mkdir(parents=True, exist_ok=True)
+            (home / name).write_text("mine", encoding="utf-8")
+
+        def files() -> dict[str, bytes]:
+            return {str(p.relative_to(home)): p.read_bytes() for p in home.rglob("*") if p.is_file()}
+
+        before = files()
+        blocks = FENCE.findall((REPO_ROOT / "docs/getting-started.md").read_text(encoding="utf-8"))
+        steps = [(code, blocks[i + 1][1] if blocks[i + 1 : i + 2] and blocks[i + 1][0] == "text" else None)
+                 for i, (kind, code) in enumerate(blocks) if kind == "sh"]
+        self.assertGreater(len(steps), 8)
+        results = self.run_steps([code for code, _ in steps], home, repo)
+        for (code, expected), (output, status) in zip(steps, results):
+            shown = re.sub(r"\b(lck|tsk)_\w+", r"\1_...", output.replace(str(home), "~"))
+            with self.subTest(step=code):
+                self.assertEqual(status, 11 if expected and "E_LOCK_CONFLICT" in expected else 0, output)
+                if expected is not None:
+                    self.assertEqual(shown, expected, "update docs/getting-started.md")
+        everything = "".join(output for output, _ in results)
+        self.assertIn("Demo passed.", everything)
+        self.assertIn('"healthy": true', everything)
+        self.assertEqual(files(), before)
+        self.assertEqual(list(repo.rglob("__pycache__")), [])
+
+    def test_removal_spares_what_was_not_installed_from_here(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        home = Path(tmp.name).resolve() / "home"
+        ours, own = home / ".claude/skills/hub-coord", home / ".codex/skills/hub-coord"
+        for folder in (ours, own):
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text("x", encoding="utf-8")
+        (ours / ".managed-by-agent-skills").write_text("{}", encoding="utf-8")
+
+        guide = (REPO_ROOT / "docs/installation.md").read_text(encoding="utf-8")
+        listing = next(code for _, code in FENCE.findall(guide.split("## Removing", 1)[1]))
+        self.assertEqual(self.run_steps([listing], home, home), [(f"{ours}/.managed-by-agent-skills\n", 0)])
+
+        page = (REPO_ROOT / "docs/getting-started.md").read_text(encoding="utf-8")
+        removal = next(code for _, code in FENCE.findall(page.split("## 5.", 1)[1]))
+        self.assertEqual(self.run_steps([removal], home, home), [("", 0)])
+        self.assertEqual((ours.exists(), own.exists()), (False, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

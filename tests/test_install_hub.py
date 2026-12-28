@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -113,6 +116,21 @@ class InstallHubTests(unittest.TestCase):
             for args in ([], ["--apply"], ["--apply", "--force"]):
                 self.assertIn(reason, self.install(*args, rc=1)["error"])
                 self.assertEqual(self.state(), before)
+
+    def test_says_so_if_home_is_not_the_login_home(self) -> None:
+        sys.path.insert(0, str(REPO_ROOT / "tools"))
+        self.addCleanup(sys.path.remove, str(REPO_ROOT / "tools"))
+        import install_hub
+
+        for home, noted in ((self.root, True), (self.home, False)):
+            out = io.StringIO()
+            with (
+                mock.patch.object(install_hub, "login_home", return_value=self.home),
+                mock.patch.dict(os.environ, HOME=str(home)),
+                contextlib.redirect_stdout(out),
+            ):
+                self.assertEqual(install_hub.main(["--json"]), 0)
+            self.assertEqual("home" in json.loads(out.getvalue())["notes"], noted)
 
     def test_unusual_home_path(self) -> None:
         self.home = self.root / 'a "quoted" \\ höme'

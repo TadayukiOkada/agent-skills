@@ -426,15 +426,15 @@ class InstallTests(unittest.TestCase):
                 self.assertIn("no record", report["items"][0]["reason"])
                 self.assertEqual(snapshot(self.home), before)
 
-    def test_readme_steps_restore_a_skill(self):
+    def test_documented_steps_restore_a_skill(self):
         self.install("--agents", "codex", "--skills", "hub-coord")
         dest = self.home / ".codex/skills/hub-coord"
         (dest / "notes.txt").write_text("mine", encoding="utf-8")
         before = snapshot(self.home / ".codex")
         self.change_source()
         backup = Path(self.install("--agents", "codex", "--skills", "hub-coord", "--force")["backup"])
-        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
-        steps = readme.split("To put a skill back", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
+        guide = (Path(__file__).resolve().parent.parent / "docs/installation.md").read_text(encoding="utf-8")
+        steps = guide.split("To put a skill back", 1)[1].split("```sh\n", 1)[1].split("```", 1)[0]
         self.assertIn("20270101T120000", steps)
         run = lambda text: subprocess.run(  # noqa: E731
             ["bash", "-c", text], env={"PATH": os.environ["PATH"], "HOME": str(self.home)}, capture_output=True, text=True, timeout=30
@@ -540,6 +540,35 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(kept.read_text(encoding="utf-8"), "a file of mine")
         report = self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink", "--force")
         self.assertEqual(Path(f"{report['backup']}{kept}").read_text(encoding="utf-8"), "a file of mine")
+
+    def test_edits_behind_a_link_stop_the_next_version(self):
+        skill = self.home / ".codex/skills/hub-coord"
+        self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink")
+        snapshot_dir = skill.resolve()
+        (skill / "notes.txt").write_text("mine", encoding="utf-8")
+        self.change_source()  # the next version goes to another snapshot
+        for install_mode in ("copy", "symlink"):
+            with self.subTest(mode=install_mode):
+                report = self.install("--agents", "codex", "--skills", "hub-coord", "--mode", install_mode, rc=1)
+                self.assertIn("notes.txt", report["items"][0]["reason"])
+                self.assertEqual(skill.resolve(), snapshot_dir)
+        report = self.install("--agents", "codex", "--skills", "hub-coord", "--force")
+        self.assertEqual(Path(f"{report['backup']}{snapshot_dir}/notes.txt").read_text(encoding="utf-8"), "mine")
+        self.assertFalse((skill / "notes.txt").exists())
+
+    def test_own_settings_come_from_the_chosen_home(self):
+        for home in (self.home, self.root / "usual"):
+            (home / ".config/agent-skills/external-agents").mkdir(parents=True)
+            (home / ".config/agent-skills/external-agents/host.md").write_text("notes", encoding="utf-8")
+            (home / ".config/agent-skills/rules").mkdir()
+            (home / ".config/agent-skills/rules/common.md").write_text(f"from {home.name}\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, HOME=str(self.root / "usual")), redirect_stdout(io.StringIO()):
+            for command in (["install", "--skills", "external-agents"], ["install-rules"]):
+                code = skills_cli.main(["--repo-root", str(REPO_ROOT), *command, "--agents", "codex", "--home", str(self.home)])
+                self.assertEqual(code, 0)
+        link = self.home / ".codex/skills/external-agents/references/host.md"
+        self.assertEqual(link.resolve(), self.home / ".config/agent-skills/external-agents/host.md")
+        self.assertIn(f"from {self.home.name}\n", (self.home / ".codex/AGENTS.md").read_text(encoding="utf-8"))
 
     def test_no_build_installs_what_was_built(self):
         self.assertIn("make build", self.install("--agents", "codex", "--no-build", rc=2)["error"])

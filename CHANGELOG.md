@@ -1,0 +1,27 @@
+# Changelog
+
+## Unreleased
+
+This will be the first public version. If you installed from an earlier checkout, note what changed:
+
+### Hub 0.1.1
+
+- `task renew`, `transition`, `release` and `handoff`, and `lock renew` and `release`, need the lease token (`--token`) or the holder's own `--session`. Before, any session could end somebody else's lease.
+- `--role admin` needs the token too while a lease is live.
+- `--body-file`, `--payload-file`, `--evidence-file` and `branch:` locks go through the confidentiality checker like other files and paths.
+
+The database format is the same as in 0.1.0.
+
+### Installers
+
+- Without `--agents`, only agents that have a settings folder in your home are set up. Before, all four were.
+- Every destination is checked first. One conflict stops the whole run, and the exit status is then 1, also for a preview.
+- A skill that you edited or added files to is a conflict, also if it is installed as a link. `--force` keeps a copy of everything it replaces in `~/.local/state/agent-skills/backups/`.
+- Installations from before this version have no record of their content. They stop once if they differ from the new version; look at the difference, then use `--force`.
+- `--home` also selects where your own settings come from, unless you pass `--overlay-dir`.
+- `install_hub.py` can be repeated, and no longer needs `--force` for an upgrade.
+- `MODE=symlink` links to a snapshot in `dist-linked/` instead of `dist/`, so building never changes an installed skill.
+
+### Documentation
+
+- A runnable demo, a guide for the first steps, and a reference for the installation.

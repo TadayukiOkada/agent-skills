@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # a preview changes nothing, not even this checkout
 from install_common import (  # noqa: E402
     BACKUPS_REL,
     CONFLICT,
@@ -371,6 +372,13 @@ def read_record(folder: Path) -> dict[str, tuple] | None:
         return None
 
 
+def own_changes(folder: Path, wanted: dict[str, tuple]) -> tuple[bool, list[str]]:
+    """Return whether `folder` has a record of what was installed, and what differs from both that and `wanted`."""
+    present, recorded = skill_content(folder), read_record(folder)
+    changed = [rel for rel in present if present[rel] not in ((recorded or {}).get(rel), wanted.get(rel))]
+    return recorded is not None, changed
+
+
 def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path | None, dist_dir: Path, force: bool) -> Item:
     """Compare one finished skill folder with its destination.
 
@@ -394,22 +402,25 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
             item.status = UNCHANGED
         elif ours:
             item.status, item.reason = UPDATE, "" if snapshot else "replaces a link by a copy"
+            if (target / MANAGED_MARKER).is_file():  # without it, this is a link to dist/, as earlier versions made
+                _, changed = own_changes(target, wanted)
+                if changed:
+                    item.blocked_by(f"its linked copy {target} holds changes of yours: {name_some(changed)}", force, target)
         else:
             item.blocked_by(f"links to {target}", force)
     elif dest.is_dir() and (dest / MANAGED_MARKER).is_file():
-        present, recorded = skill_content(dest), read_record(dest)
-        changed = [rel for rel in present if present[rel] not in ((recorded or {}).get(rel), wanted.get(rel))]
-        if changed and recorded is None:
+        has_record, changed = own_changes(dest, wanted)
+        if changed and not has_record:
             item.blocked_by("differs from this version and has no record of what was installed, so it may hold changes of yours", force)
         elif changed:
             item.blocked_by(f"holds changes of yours: {name_some(changed)}", force)
         elif snapshot:
             item.status, item.reason = UPDATE, "replaces a copy by a link"
-        elif present == wanted and recorded == wanted:
+        elif skill_content(dest) == wanted and read_record(dest) == wanted:
             item.status = UNCHANGED
         else:
             item.status = UPDATE
-            if recorded is None:
+            if not has_record:
                 item.reason = "adds a record of what is installed"
     elif dest.exists():
         item.blocked_by("exists and was not installed by agent-skills", force)
@@ -654,6 +665,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     exit_help = "Exit status: 0 installed or installable, 1 a conflict or a failed write, 2 invalid arguments."
     force_help = f"Replace what would be a conflict, after copying it to ~/{BACKUPS_REL}"
+    overlay_help = "Your own settings (default: .config/agent-skills in the home)"
     agents_help = "Comma-separated target agents (default: those with a configuration folder in the home)"
     p_inst = sub.add_parser("install", help="Install skills into agent directories", epilog=exit_help)
     p_inst.add_argument("--dist", type=Path)
@@ -661,7 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inst.add_argument("--agents", help=agents_help)
     p_inst.add_argument("--mode", choices=("copy", "symlink"), default="copy",
                         help="symlink is for developing skills: it links to a snapshot in <dist>-linked/")
-    p_inst.add_argument("--overlay-dir", type=Path, default=Path.home() / ".config" / "agent-skills")
+    p_inst.add_argument("--overlay-dir", type=Path, help=overlay_help)
     p_inst.add_argument("--home", type=Path, default=Path.home())
     p_inst.add_argument("--force", action="store_true", help=force_help)
     p_inst.add_argument("--dry-run", action="store_true", help="Show what would happen and change nothing")
@@ -671,11 +683,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rb = sub.add_parser("build-rules", help="Render host-wide rules files into dist/rules/")
     p_rb.add_argument("--dist", type=Path)
     p_rb.add_argument("--agents", help="Comma-separated target agents")
-    p_rb.add_argument("--overlay-dir", type=Path, default=Path.home() / ".config" / "agent-skills")
+    p_rb.add_argument("--overlay-dir", type=Path, help=overlay_help)
 
     p_ri = sub.add_parser("install-rules", help="Write host-wide rules files (CLAUDE.md, AGENTS.md)", epilog=exit_help)
     p_ri.add_argument("--agents", help=agents_help)
-    p_ri.add_argument("--overlay-dir", type=Path, default=Path.home() / ".config" / "agent-skills")
+    p_ri.add_argument("--overlay-dir", type=Path, help=overlay_help)
     p_ri.add_argument("--home", type=Path, default=Path.home())
     p_ri.add_argument("--force", action="store_true", help=force_help)
     p_ri.add_argument("--dry-run", action="store_true", help="Show what would happen and change nothing")
@@ -688,6 +700,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     repo_root = args.repo_root.resolve()
     dist_dir = (getattr(args, "dist", None) or (repo_root / "dist")).resolve()
+    settings_home = getattr(args, "home", None) or Path.home()
+    overlay_dir = (getattr(args, "overlay_dir", None) or settings_home / ".config" / "agent-skills").expanduser().resolve()
 
     try:
         if args.command == "list":
@@ -716,7 +730,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo_root=repo_root,
                 dist_dir=dist_dir,
                 home_dir=args.home.resolve(),
-                overlay_dir=args.overlay_dir.expanduser().resolve(),
+                overlay_dir=overlay_dir,
                 mode=args.mode,
                 skill_filter=skills,
                 agent_filter=agents,
@@ -728,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "build-rules":
             agents = parse_csv_arg(args.agents, SUPPORTED_AGENTS) or list(SUPPORTED_AGENTS)
-            for path in build_rules(repo_root, args.overlay_dir.expanduser().resolve(), dist_dir, agents):
+            for path in build_rules(repo_root, overlay_dir, dist_dir, agents):
                 print(f"BUILT {path}")
             return 0
 
@@ -737,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
             return install_rules(
                 repo_root=repo_root,
                 home_dir=args.home.resolve(),
-                overlay_dir=args.overlay_dir.expanduser().resolve(),
+                overlay_dir=overlay_dir,
                 agents=agents,
                 force=args.force,
                 dry_run=args.dry_run,

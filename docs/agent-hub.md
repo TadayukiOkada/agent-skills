@@ -19,39 +19,27 @@ Project Markdown files (`HANDOFF.md`, ADRs, `FINDINGS.md`) remain the canonical 
 
 ## Prerequisites
 
-- Python 3.10+ (standard library only for runtime; `pyyaml` only for `make check` in this repository).
-- Optional: a local `site` dispatcher (see `skills/site-capabilities`) that provides `site confidential check --for agents` and `site hub <op>`.
+- Python 3.10+ with SQLite 3.34+ (the hub needs its FTS5 index with trigrams and its JSON functions; `agent-hub doctor` shows what yours has).
+- A confidentiality checker for everything that refers to a file or repository: `path:`, `worktree:` and `branch:` locks, artifacts, the `--...-file` options, `--canonical-ref`, and evidence from files or commits, which `verified` findings normally need. See [Security & Confidentiality Guardrails](#security--confidentiality-guardrails). Tasks, `resource:` locks, messages, and findings with `--confidence hypothesis` and an inline `--body` work without one.
 
-To see a conflict and its release before installing anything, run the [two-session demo](../examples/hub-demo/README.md).
+[Getting started](getting-started.md) shows the first steps with their output. This page is the reference. Replace the parts in `<...>` before you run a command.
 
 ## Setup
 
-### 1. Install Shared Skills and Host-Wide Rules
-
-From your checkout of `agent-skills`:
+### 1. Install the Runtime
 
 ```sh
-make check
-make install-dry-run
-make install
-make install-rules-dry-run
-make install-rules
-```
-
-This installs `hub-coord` and `hub-knowledge` (with the other skills; add `SKILLS=hub-coord,hub-knowledge` for these two only) for each of `claude`, `codex`, `agy`, and `pi` that has a configuration folder in your home, and renders the host-wide coordination and confidentiality rules into each agent's rules file.
-
-### 2. Install `agent-hub` Runtime and Launchers
-
-Preview first, then apply:
-
-```sh
-python3 tools/install_hub.py
+python3 tools/install_hub.py          # preview
 python3 tools/install_hub.py --apply
 ```
 
-This copies an immutable versioned package to `~/.local/lib/agent-hub/v<version>`, updates `~/.local/lib/agent-hub/current`, and writes executable launchers at `~/.local/bin/agent-hub` and `~/.local/bin/agent-hub-mcp`.
+This copies the package to `~/.local/lib/agent-hub/v<version>`, writes the launchers `~/.local/bin/agent-hub` and `~/.local/bin/agent-hub-mcp`, and finally points `~/.local/lib/agent-hub/current` to the new version. Running it again changes nothing. The commands on this page need `~/.local/bin` on your `PATH`:
 
-### 3. Initialize and Verify the Database
+```sh
+export PATH="$HOME/.local/bin:$PATH"   # add this to your shell's startup file
+```
+
+### 2. Initialize and Verify the Database
 
 ```sh
 agent-hub init
@@ -59,7 +47,16 @@ agent-hub doctor
 agent-hub status
 ```
 
-`doctor` verifies directory/file permissions (`0700`/`0600`), SQLite integrity, FTS5 sync, and artifact hashes.
+`doctor` verifies directory/file permissions (`0700`/`0600`), SQLite integrity, that the search index has an entry for every finding, and artifact hashes.
+
+### 3. Install the Skills
+
+```sh
+python3 tools/skills_cli.py install --skills hub-coord,hub-knowledge --dry-run
+python3 tools/skills_cli.py install --skills hub-coord,hub-knowledge
+```
+
+[Installation](installation.md) explains how to choose agents, and the optional host-wide rules.
 
 ### 4. Optional: Wire `site hub` Site Extension
 
@@ -115,7 +112,7 @@ See [skills/hub-knowledge/references/mcp-templates.md](../skills/hub-knowledge/r
 
 ## Daily Usage
 
-Replace `agent-hub` with `site hub` if your site provides the `site hub` extension. CLI commands output structured JSON by default (`--json`); pass `--text` for human-readable framed output.
+Replace `agent-hub` with `site hub` if your site provides the `site hub` extension. Commands answer in JSON. For shorter errors and framed text, put `--text` before the command: `agent-hub --text status`.
 
 ### 1. Check Inbox and Scope Locks Before Starting
 
@@ -155,6 +152,19 @@ agent-hub task claim <TASK_ID> --agent <agent> --session <SESSION_ID> \
 - Roles are self-declared. `--role reviewer` acts on tasks their holder moved to `in_review`. `--role admin` also needs the token while a lease is live, so on its own it only cleans up after an expired lease. If a session dies while holding a lease, wait for it to expire (4 hours at most); a person who must act sooner can pass that task's token from `tokens.json` with `--token`.
 - Never steal an unexpired lease. Only pass `--reclaim-expired` after verifying lease expiry and checking any `worktree_dirty` warning.
 - Supported `--scope` formats: `path:<path>`, `worktree:<path>`, `branch:<repo_path>::<branch>`, `branch:<host>:<repo_path>::<branch>`, `host:<name>`, `resource:<name>`, or `type:host:key`. Nested independent Git worktrees are excluded from parent-tree lock conflicts.
+
+#### Example: Hold a Shared File for a Moment
+
+For a file that every session changes now and then, such as a ledger, agree on one `resource:` name. Keep the lease short and finish right after the change, so that nobody waits for long:
+
+```sh
+agent-hub task create --project <PROJECT> --title "Add an entry to the ledger" --actor <agent>
+agent-hub task claim <TASK_ID> --agent <agent> --session <SESSION_ID> --ttl 300 --scope resource:ledger
+# change the ledger, then:
+agent-hub task transition <TASK_ID> --to done --actor <agent> --session <SESSION_ID>
+```
+
+Exit 11 from `task claim` means that somebody else is changing it. Try again after a moment.
 
 ### 3. Atomic Handoffs, Messages, and Artifacts
 
@@ -196,7 +206,7 @@ agent-hub knowledge search "timeout" --project <PROJECT> --include-stale --inclu
 agent-hub knowledge get <ITEM_ID> --with-chain
 ```
 
-Register a verified finding with Hub-verified evidence (`git_blob`, `git_commit`, `file_hash`, or `artifact`):
+Register a verified finding with Hub-verified evidence (`evidence_type` is `git_blob`, `file_hash` or `artifact`; this needs the confidentiality checker):
 
 ```sh
 agent-hub knowledge add --project <PROJECT> --kind finding \
@@ -288,7 +298,7 @@ agent-hub restore --from ~/.local/state/agent-hub/backups/backup-<STAMP> --apply
 
 ## Upgrade, Rollback and Removal
 
-- **Upgrade**: Pull the updated repository, run `make check`, update installed skills/rules (`make install`, `make install-rules`), and reinstall the runtime:
+- **Upgrade**: Pull the updated repository, [update the skills](installation.md#updating), and reinstall the runtime:
 
   ```sh
   python3 tools/install_hub.py          # preview
@@ -308,5 +318,5 @@ agent-hub restore --from ~/.local/state/agent-hub/backups/backup-<STAMP> --apply
 - **Removal**:
   1. Remove `agent-hub` from your MCP configs and (if used) `site` `capabilities.yaml`.
   2. Remove `~/.local/bin/agent-hub`, `~/.local/bin/agent-hub-mcp`, and `~/.local/lib/agent-hub`.
-  3. Remove installed `hub-coord` / `hub-knowledge` skill directories and re-run `make install-rules` from the reverted `rules/`.
+  3. Remove the `hub-coord` and `hub-knowledge` folders from each agent's skills, and any mention of the hub in your rules files.
   4. `~/.local/state/agent-hub/` can be archived or removed independently without affecting project repositories.

@@ -59,5 +59,7 @@ Demo passed. The temporary database has been removed.
 
 `resource:<name>` is a name that your sessions agree on, so it works right away. Locking a `path`,
 `worktree` or `branch`, and storing files, also needs a confidentiality checker. Without one, the hub
-refuses these operations with exit 15 (`E_CONFIDENTIALITY_BLOCKED`). To install the `agent-hub`
-command and set this up, see [docs/agent-hub.md](../../docs/agent-hub.md).
+refuses these operations with exit 15 (`E_CONFIDENTIALITY_BLOCKED`).
+
+To do the same with the installed command and your own agents, continue with
+[Getting started](../../docs/getting-started.md).
