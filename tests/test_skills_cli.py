@@ -768,6 +768,7 @@ class InstallTests(unittest.TestCase):
                 code, report, err = self.run_cli("install", "--agents", "codex")
                 self.assertEqual(code, 2)
                 self.assertFalse(report["ok"])
+                self.assertIn("skills/hub-coord (rendered codex/hub-coord/", report["error"])
                 self.assertFalse((self.home / ".codex").exists())
                 skills_cli.build_skills(self.repo, self.dist, agent_filter=["codex"])
                 code, _, validation = self.run_cli("validate")

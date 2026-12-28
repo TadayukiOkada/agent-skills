@@ -241,6 +241,7 @@ class BundleError(ValueError):
 
     def __init__(self, reason: str, detail: str = ""):
         self.reason = reason
+        self.detail = detail
         super().__init__(f"{reason}: {detail}" if detail else reason)
 
 
@@ -296,6 +297,11 @@ def render_skills(specs: list[SkillSpec], dist_dir: Path, agent_filter: list[str
     return built_dirs
 
 
+def strip_plain_comment(value: str) -> str:
+    """A hash starts a YAML comment only at the start or after separation space."""
+    return re.sub(r"(?:^|[ \t])#.*", "", value).rstrip()
+
+
 def frontmatter_scalar(key: str, value: str, continuation: list[str], lineno: int) -> str:
     """Read a plain or quoted scalar for validation, without rewriting its YAML."""
     lines = [value, *(part.strip() for part in continuation)]
@@ -317,7 +323,8 @@ def frontmatter_scalar(key: str, value: str, continuation: list[str], lineno: in
         return " ".join(match[0][1:-1].splitlines())
     parts = []
     for num, part in enumerate(lines, lineno):
-        if not part or part.startswith("#"):
+        part = strip_plain_comment(part)
+        if not part:
             continue
         if num > lineno and (key != "description" or ": " in part or part.startswith("- ")):
             raise BundleError(f"invalid frontmatter {key} continuation at line {num}")
@@ -347,11 +354,13 @@ def parse_frontmatter(text: str) -> dict[str, str]:
         key, raw_val = line.split(":", 1)
         key = key.strip()
         val = raw_val.strip()
+        if not val.startswith(("'", '"')):
+            val = strip_plain_comment(val)
         i += 1
         start = i
         ignored = key not in ("name", "description")
         # YAML emitters often put sequence markers at the same indent as their key.
-        allow_list = ignored and (not val or val.startswith("#"))
+        allow_list = ignored and not val
         while i < len(lines):
             part = lines[i]
             if part.strip() and not part.startswith(" "):
@@ -470,6 +479,10 @@ def build_checked(specs: list[SkillSpec], built: Path, agents: list[str] | None)
                     count += 1
                 except ValueError as error:
                     if not spec.source:
+                        # The build directory disappears when installation exits.
+                        if isinstance(error, BundleError) and error.detail.startswith(f"{built}{os.sep}"):
+                            bundle_file = error.detail.removeprefix(f"{built}{os.sep}")
+                            raise BundleError(error.reason, f"skills/{spec.name} (rendered {bundle_file})") from None
                         raise
                     label = f"{spec.source_id}/{spec.name}"
                     if spec.kind == "per-agent":

@@ -52,6 +52,9 @@ entry if you only have the first folder.
   and literal blocks. A quoted description may start on the next indented line. Doubled
   single quotes and backslash-escaped double quotes can end a continuation line. Quote
   a wrapped description containing `: ` or use a block scalar.
+  Comments may follow plain values or block headers. A description containing only a
+  comment is empty. Quote the value to include a literal hash after a space, or use
+  a block scalar. Hashes inside words such as `C#` are preserved.
   Other fields can include nested metadata and lists with the dash at the same indentation
   as the field name. The installer preserves the file and leaves full YAML validation to
   the consuming agent.

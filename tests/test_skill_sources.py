@@ -565,6 +565,22 @@ class LocalSources(unittest.TestCase):
                 self.install(source="first")
                 self.assertEqual((self.dest / "SKILL.md").read_text(), text)
 
+    def test_frontmatter_comments_preserve_hashes_inside_values(self):
+        for value, expected in (
+            ("Use C# and docs#section  # note", "Use C# and docs#section"),
+            ("Use\n  C#  # note: text", "Use C#"),
+            (">- # folded\n  Use when: testing # part of the value", "Use when: testing # part of the value"),
+            ("| # literal\n  # heading\n  text", "# heading\ntext"),
+            ('"Use # tags" # note', "Use # tags"),
+            ("# note\n  'Use # tags' # another note", "Use # tags"),
+        ):
+            with self.subTest(value=value):
+                text = f"---\nname: sample  # skill name\ndescription: {value}\n---\n# Example\n"
+                (self.plain / "SKILL.md").write_text(text)
+                self.assertEqual(cli.parse_frontmatter(text), {"name": "sample", "description": expected})
+                self.install(source="first")
+                self.assertEqual((self.dest / "SKILL.md").read_text(), text)
+
     def test_unescaped_quote_reports_the_problem_without_echoing_text(self):
         for value in ("'Don't print private-value'", '"Use "private-value" now"'):
             (self.plain / "SKILL.md").write_text(f"---\nname: sample\ndescription: {value}\n---\n")
