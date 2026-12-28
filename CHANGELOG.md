@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-27)
 
-This will be the first public version. If you installed from an earlier checkout, note what changed:
+The first public version. It contains hub 0.1.1, which has its own version number. If you installed from an earlier checkout, note what changed:
 
 ### Hub 0.1.1
 
@@ -29,3 +29,9 @@ The database format is the same as in 0.1.0.
 - `make smoke-public` checks a clean export of the last commit.
 - A runnable demo, a guide for the first steps, and a reference for the installation.
 - The walkthrough now uses a temporary home and database. The recovery example verifies a fresh copy and keeps the version it replaces.
+
+### Known limitations
+
+- Developed and tested on Linux only. Some skills need [extra setup](README.md#what-works-and-what-it-needs) that is not fully documented yet.
+- Account profiles of `agy` are supported only under the names `primary` and `secondary`.
+- `install-rules` replaces single files. A save to one of them in the last moment before it is replaced can be lost, so finish editing first.

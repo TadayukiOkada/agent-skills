@@ -12,7 +12,7 @@ There are three independent parts. Install only what you need.
 | Hub | `python3 tools/install_hub.py --apply`, then [set up the launcher and initialize the database](agent-hub.md#1-install-the-runtime) | `~/.local/lib/agent-hub/`, `~/.local/bin/agent-hub`, `~/.local/bin/agent-hub-mcp` |
 | Host-wide rules | `python3 tools/skills_cli.py install-rules` | `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`, `~/.gemini/config/AGENTS.md`, `~/.pi/agent/AGENTS.md` |
 
-`agy` can have several account profiles, each with its own home in `~/.local/share/agy-profiles/`. They get links to the skills and rules in `~/.gemini/config/`.
+`agy` can have several account profiles, each with its own home in `~/.local/share/agy-profiles/`. They get links to the skills and rules in `~/.gemini/config/`. Only profiles named `primary` and `secondary` are supported: others get no links, hub locks do not match paths in them to the same paths in your login home, and `external-agents` looks for its settings there.
 
 The hub keeps its data in `~/.local/state/agent-hub/`, which the installer never touches. Copies of anything that `--force` replaces go to `~/.local/state/agent-skills/backups/`. The installers do not change an agent's own settings, start services, or use the network.
 
