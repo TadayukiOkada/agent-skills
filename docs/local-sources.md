@@ -48,9 +48,11 @@ entry if you only have the first folder.
   above or a [manifest](authoring.md) for shared files and per-agent templates. Keep the files
   self-contained. Links, multiply linked files and special files under `skills/` are refused.
   The installer checks the top-level `name` and `description` with a small standard-library
-  parser. It accepts an indented continuation of a plain description, folded and literal
-  blocks, and ignores nested metadata. It preserves the file and leaves full YAML validation
-  to the consuming agent. Use a block scalar for descriptions with complex punctuation.
+  parser. It accepts indented continuations of plain or quoted descriptions and folded
+  and literal blocks. Quote a wrapped description containing `: ` or use a block scalar.
+  Other fields can include nested metadata and lists with the dash at the same indentation
+  as the field name. The installer preserves the file and leaves full YAML validation to
+  the consuming agent.
 - `agents` is required. It limits all skills in the folder, including newly added skills.
   The optional `targets` map can narrow this list per skill. A manifest can also limit agents.
   If an agent already loads the folder directly, omit it from the list to avoid duplicate skills.
@@ -77,6 +79,8 @@ continue with the bundled skills. In installation JSON this message appears in `
 If you expected more sources, check the selected home and its configuration links before applying.
 If a skill is renamed or removed, update any corresponding `targets` entry and check for leftover
 folders in `skills/`. Errors identify the source and skill without printing private file contents.
+The validator skips embedded `data:` links and suppresses Python compiler warnings for registered
+skills because warnings can include source lines. Compilation errors still stop installation.
 
 To limit a combined run, use `make plan SKILLS=build-report AGENTS=codex` and pass the same
 filters to `make install-all`. To work with one source, use its ID.
@@ -101,6 +105,11 @@ sources render in temporary storage. They cannot use `--repo-root`, `--dist` or 
 the same command. The default mode copies the rendered skill. With `"mode": "symlink"`, links
 point to snapshots in `~/.local/state/agent-skills/sources/<id>/linked/`. An explicit
 `--mode` or `MODE=` overrides the mode for every selected skill.
+
+If two agents share a skills directory through a symlink, both see everything in it, even
+when you select only one agent. The installer reuses a single link for identical bundles.
+A combined plan stops if the agents need different files at the same destination. Give them
+separate directories if they need different contents or access.
 
 The installation record identifies the source and its resolved root. Changing either stops an
 update, even with `--force`. Removing a registration or narrowing a target list leaves earlier

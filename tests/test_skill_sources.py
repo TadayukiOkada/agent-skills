@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,7 @@ class LocalSources(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             result = cli.main(list(args))
+        self.stderr = err.getvalue()
         self.assertEqual(result, rc, out.getvalue() + err.getvalue())
         return out.getvalue() if result == 0 else err.getvalue() + out.getvalue()
 
@@ -67,6 +69,7 @@ class LocalSources(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             result = cli.main([*selection, "--json", "--home", str(self.home), *options])
+        self.stderr = err.getvalue()
         self.assertEqual(result, rc, out.getvalue() + err.getvalue())
         return json.loads(out.getvalue())
 
@@ -120,10 +123,18 @@ class LocalSources(unittest.TestCase):
     def test_filter_and_target_policy(self):
         self.install("--skills", "sample", "--agents", "claude", rc=2)
         self.install("--agents", "pi", source="second", rc=2)
-        self.install(source="unknown", rc=2)
         self.assertEqual(self.install("--skills", "sample")["written"], 1)
         self.assertFalse(self.link.exists())
         self.assertFalse((self.home / ".codex/skills/hub-coord").exists())
+
+    def test_unknown_source_identifies_registry_and_available_ids(self):
+        for available in ("builtin, first, second", "builtin"):
+            error = self.install(source="unknown", rc=2)["error"]
+            self.assertIn("unknown source ID 'unknown'", error)
+            self.assertIn(str(self.registry), error)
+            self.assertTrue(error.endswith(available))
+            self.assertNotIn(str(self.two), error)
+            self.registry.unlink(missing_ok=True)
 
     def test_bad_registry_and_overlaps(self):
         for fields in ({"id": "builtin"}, {"id": "second"}, {"agents": ["other"]}, {"agents": []},
@@ -233,7 +244,8 @@ class LocalSources(unittest.TestCase):
         self.assertEqual(self.install(source="second")["written"], 0)
 
         shutil.rmtree(original)
-        self.install("--mode", "copy", "--force", source="second", rc=1)
+        result = self.install("--mode", "copy", "--force", source="second", rc=1)
+        self.assertIn("missing snapshot", result["items"][0]["reason"])
         moved = self.base / "moved"
         shutil.copytree(self.two, moved)
         self.sources[1]["root"] = str(moved)
@@ -262,6 +274,73 @@ class LocalSources(unittest.TestCase):
         (target / cli.MANAGED_MARKER).unlink()
         self.install("--force", "--adopt", rc=1)
         self.assertFalse((target / cli.MANAGED_MARKER).exists())
+
+    def test_broken_direct_link_is_not_a_missing_snapshot(self):
+        self.dest.parent.mkdir()
+        target = self.base / "moved"
+        self.dest.symlink_to(target)
+        result = self.install("--force", "--adopt", source="first", rc=1)
+        reason = result["items"][0]["reason"]
+        self.assertIn("broken link", reason)
+        self.assertIn(str(target), reason)
+        self.assertNotIn("snapshot", reason)
+        self.assertEqual(self.dest.readlink(), target)
+
+    def set_up_shared_skills_dir(self):
+        self.sources[0].pop("targets")
+        self.sources[0]["mode"] = "symlink"
+        self.save()
+        folder = self.home / ".claude/skills"
+        folder.mkdir()
+        self.dest.parent.symlink_to(folder)
+
+    def test_shared_skills_dir_reuses_one_snapshot_and_recovers_it(self):
+        self.set_up_shared_skills_dir()
+        # Start with the second target to avoid depending on the registry order.
+        self.assertEqual(self.install("--agents", "claude", source="first")["written"], 1)
+        original = self.dest.readlink()
+        self.assertEqual(self.install(source="first")["written"], 0)
+        self.assertEqual(self.install("--agents", "codex", source="first")["written"], 0)
+        self.assertEqual(self.dest.readlink(), original)
+        shutil.rmtree(original)
+        self.assertEqual(self.install(source="first")["written"], 1)
+        self.assertTrue(original.is_dir())
+        with (self.plain / "SKILL.md").open("a") as out:
+            out.write("revision\n")
+        self.assertEqual(self.install(source="first")["written"], 1)
+        self.assertNotEqual(self.dest.readlink(), original)
+        self.assertEqual(self.install(source="first")["counts"]["unchanged"], 2)
+
+    def test_distinct_skills_dirs_cannot_claim_each_others_snapshots(self):
+        self.set_up_shared_skills_dir()
+        self.assertEqual(self.install(source="first")["written"], 1)
+        target = self.dest.readlink()
+        self.dest.parent.unlink()
+        self.dest.parent.mkdir()
+        self.dest.symlink_to(target)
+        for missing in (False, True):
+            if missing:
+                shutil.rmtree(target)
+            result = self.install("--force", "--adopt", source="first", rc=1)
+            self.assertEqual(result["written"], 0)
+            self.assertEqual(self.dest.readlink(), target)
+            self.assertEqual(target.exists(), not missing)
+
+    def test_shared_skills_dir_refuses_different_rendered_outputs(self):
+        self.set_up_shared_skills_dir()
+        (self.plain / "skill.json").write_text(json.dumps({
+            "name": "sample", "kind": "per-agent", "targets": ["codex", "claude"],
+        }))
+        (self.plain / "common").mkdir()
+        (self.plain / "common/SKILL.common.md").write_text("For {{AGENT}}")
+        (self.plain / "targets").mkdir()
+        for agent in ("codex", "claude"):
+            (self.plain / f"targets/{agent}.md").write_text(
+                "---\nname: sample\ndescription: Test\n---\n{{COMMON}}\n")
+        result = self.install("--force", source="first", rc=1)
+        self.assertEqual(result["written"], 0)
+        self.assertIn("different content", result["items"][1]["reason"])
+        self.assertFalse(self.dest.is_symlink())
 
     def test_restore_stops_if_snapshot_returns_during_install(self):
         self.install(source="second")
@@ -352,6 +431,13 @@ class LocalSources(unittest.TestCase):
         self.assertIn("first/stale", error)
         self.assertIn("SKILL.md", error)
 
+    def test_plain_skill_name_error_identifies_the_directory(self):
+        plain(self.one, "Build_Report")
+        error = self.install(source="first", rc=2)["error"]
+        self.assertIn("first/Build_Report", error)
+        self.assertIn("lowercase", error)
+        self.assertNotIn("skill.json", error)
+
     def test_private_validation_errors_omit_body_and_code(self):
         for body, reason in (("bad private-value", "frontmatter"), ("[x](private-value)", "link"),
                              ("{{PRIVATE_VALUE}}", "placeholder"), ("", "Python")):
@@ -365,6 +451,32 @@ class LocalSources(unittest.TestCase):
             self.assertIn("first/sample", error)
             self.assertIn(reason, error)
             self.assertNotIn("private-value", error.lower().replace("_", "-"))
+            self.assertNotIn("private-value", self.stderr.lower().replace("_", "-"))
+
+    def test_private_compile_warnings_and_data_links_are_quiet(self):
+        (self.plain / "example.py").write_text('x = 1\nif x is "private-code": pass\n')
+        skill = self.plain / "SKILL.md"
+        skill.write_text(skill.read_text() + "[a](data:,short)\n![b](DATA:image/png;base64," + "a" * 4500 + ")\n")
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            filters = warnings.filters[:]
+            output = self.invoke("--source", "first", "validate", "--home", str(self.home))
+            self.assertEqual(self.stderr, "")
+            self.assertNotIn("private-code", output)
+            report = self.install("--dry-run", source="first")
+            self.assertEqual(self.stderr, "")
+            self.assertNotIn("private-code", str(report))
+            self.assertEqual(warnings.filters, filters)
+
+    def test_uncheckable_link_does_not_echo_the_target(self):
+        skill = self.plain / "SKILL.md"
+        skill.write_text(skill.read_text() + "[x](private-value" + "x" * 350 + ")\n")
+        text = self.invoke("--source", "first", "validate", "--home", str(self.home), rc=2)
+        error = self.install(source="first", rc=2)["error"]
+        for message in (text, error, self.stderr):
+            self.assertIn("first/sample", message)
+            self.assertIn("relative link", message)
+            self.assertNotIn("private-value", message)
 
     def test_indented_metadata_and_wrapped_description(self):
         text = ("---\nmetadata:\n  name: nested\n  more:\n    version: 1\nname: sample\n"
@@ -376,6 +488,28 @@ class LocalSources(unittest.TestCase):
         for missing in ("name: sample\n", "description: Use when inspecting\n  local files.\n"):
             (self.plain / "SKILL.md").write_text(text.replace(missing, ""))
             self.install(source="first", rc=2)
+
+    def test_unindented_list_and_quoted_multiline_description(self):
+        for quote in ("'", '"'):
+            text = ("---\nallowed-tools:\n- Read\n# comment\n- Write\nmetadata:\n- name: nested\n"
+                    "  description: nested\nname: sample\n"
+                    f"description: {quote}Use with a\n  context: test{quote}\n---\n# Example\n")
+            (self.plain / "SKILL.md").write_text(text)
+            self.assertEqual(cli.parse_frontmatter(text),
+                             {"name": "sample", "description": "Use with a context: test"})
+            self.install(source="first")
+            self.assertEqual((self.dest / "SKILL.md").read_text(), text)
+
+    def test_bad_frontmatter_identifies_line_without_contents(self):
+        for fields, line in (("private-value", 3), ("name: private-value", 3),
+                             ("description:\n- private-value", 4),
+                             ("description: test\n  nested: private-value", 4),
+                             ('description: "test\n  private-value', 3)):
+            with self.subTest(fields=fields):
+                (self.plain / "SKILL.md").write_text(f"---\nname: sample\n{fields}\n---\n")
+                error = self.install(source="first", rc=2)["error"]
+                self.assertIn(f"line {line}", error)
+                self.assertNotIn("private-value", error + self.stderr)
 
     def test_missing_or_empty_registry_is_visible_on_combined_commands(self):
         self.sources.clear()

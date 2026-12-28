@@ -8,7 +8,9 @@
   `--repo-root` and direct loading by an agent.
 - Restore missing local snapshots when the source and build still match. Combined commands
   report an empty registry and identify invalid skills. Standalone skills may use nested
-  metadata and wrapped descriptions.
+  metadata, unindented lists and wrapped descriptions.
+- Keep private code and link text out of validation diagnostics. Reuse existing snapshot
+  links when two agents share a skills directory and need identical files.
 
 ## 0.2.0 (2026-12-27)
 

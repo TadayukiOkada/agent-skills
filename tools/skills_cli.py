@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 import tempfile
+import warnings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # a preview changes nothing, not even this checkout
@@ -94,6 +95,9 @@ def discover_skills(repo_root: Path, source: Source | None = None) -> list[Skill
         manifest_path = entry / "skill.json"
         label = f"{source.id}/{entry.name}" if source else str(entry)
         if source and not manifest_path.is_file() and (entry / "SKILL.md").is_file():
+            if not NAME_RE.fullmatch(entry.name):
+                raise ValueError(f"{label}: invalid skill directory name. Use lowercase ASCII letters "
+                                 "and digits separated by single hyphens")
             data = {"name": entry.name, "kind": "shared", "targets": list(source.agents)}
         elif not manifest_path.is_file():
             expected = "skill.json or SKILL.md" if source else "skill.json"
@@ -182,7 +186,9 @@ def catalog(
     if selected is not None:
         specs = [s for s in specs if s.source_id == selected]
         if not specs:
-            raise ValueError("unknown source ID")
+            available = ["builtin", *(source.id for source, _ in inputs)]
+            raise ValueError(f"unknown source ID {selected!r}. Checked {home / REGISTRY}. "
+                             f"Available IDs: {', '.join(available)}")
     return specs, inputs
 
 
@@ -295,23 +301,31 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     i = 0
     while i < len(lines):
         line = lines[i]
+        lineno = i + 2  # Include the opening delimiter.
         if not line.strip() or line.lstrip().startswith("#"):
             i += 1
             continue
-        if line[0].isspace() or ":" not in line:
-            raise BundleError("invalid frontmatter line", repr(line))
+        if line[0].isspace() or line.startswith("- ") or ":" not in line:
+            raise BundleError(f"invalid frontmatter line {lineno}", repr(line))
         key, raw_val = line.split(":", 1)
         key = key.strip()
         val = raw_val.strip()
         i += 1
         start = i
-        while i < len(lines) and (lines[i].startswith(" ") or not lines[i].strip()):
+        ignored = key not in ("name", "description")
+        # YAML emitters often put sequence markers at the same indent as their key.
+        allow_list = ignored and (not val or val.startswith("#"))
+        while i < len(lines):
+            part = lines[i]
+            if part.strip() and not part.startswith(" "):
+                if not allow_list or not (part.startswith(("- ", "#")) or part == "-"):
+                    break
             i += 1
-        if key not in ("name", "description"):
+        if ignored:
             # Nested metadata may have its own name or description.
             continue
         if key in data:
-            raise BundleError(f"duplicate frontmatter {key}")
+            raise BundleError(f"duplicate frontmatter {key} at line {lineno}")
         continuation = lines[start:i]
         if val in (">", ">-", ">+", "|", "|-", "|+"):
             if val.startswith(">"):
@@ -319,11 +333,18 @@ def parse_frontmatter(text: str) -> dict[str, str]:
             else:
                 val = "\n".join(s.lstrip() for s in continuation).strip()
         else:
-            wrapped = [s.strip() for s in continuation if s.strip() and not s.lstrip().startswith("#")]
-            if wrapped:
-                if key != "description" or any(": " in s or s.startswith("- ") for s in wrapped):
-                    raise BundleError(f"invalid frontmatter {key} continuation")
-                val = " ".join([val, *wrapped]).strip()
+            quoted = val.startswith(('"', "'")) and (len(val) == 1 or not val.endswith(val[0]))
+            parts = [val]
+            for num, part in enumerate(continuation, lineno + 1):
+                part = part.strip()
+                if not part or (not quoted and part.startswith("#")):
+                    continue
+                if key != "description" or (not quoted and (": " in part or part.startswith("- "))):
+                    raise BundleError(f"invalid frontmatter {key} continuation at line {num}")
+                parts.append(part)
+            val = " ".join(parts).strip()
+            if quoted and len(parts) > 1 and not val.endswith(val[0]):
+                raise BundleError(f"unclosed frontmatter {key} quote at line {lineno}")
         if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
             val = val[1:-1]
         data[key] = val
@@ -365,7 +386,7 @@ def validate_dist(dist_dir: Path, specs: list[SkillSpec] | None = None) -> int:
     return checked
 
 
-def validate_bundle(skill_dir: Path, cache_dir: Path) -> None:
+def validate_bundle(skill_dir: Path, cache_dir: Path, *, private: bool = False) -> None:
     skill_md = skill_dir / "SKILL.md"
     if not skill_md.is_file():
         raise BundleError("missing SKILL.md", str(skill_dir))
@@ -382,19 +403,25 @@ def validate_bundle(skill_dir: Path, cache_dir: Path) -> None:
     resolved_root = skill_dir.resolve()
     for raw_target in MARKDOWN_LINK_RE.findall(strip_fenced_code(text)):
         target = raw_target.strip().split("#", 1)[0]
-        if not target or "://" in target or target.startswith(("mailto:", "/", "~")):
+        if not target or "://" in target or target.lower().startswith(("mailto:", "data:", "/", "~")):
             continue
-        linked = (skill_dir / target).resolve()
         try:
-            linked.relative_to(resolved_root)
-        except ValueError as err:
-            raise BundleError("link escapes skill directory", f"{skill_md}: {raw_target}") from err
-        if not linked.exists():
-            raise BundleError("broken relative link", f"{skill_md}: {raw_target}")
+            linked = (skill_dir / target).resolve()
+            if not linked.is_relative_to(resolved_root):
+                raise BundleError("link escapes skill directory", f"{skill_md}: {raw_target}")
+            if not linked.exists():
+                raise BundleError("broken relative link", f"{skill_md}: {raw_target}")
+        except (OSError, RuntimeError):
+            # Filesystem errors can include the full Markdown target.
+            raise BundleError("cannot check relative link", str(skill_md)) from None
 
     for py_file in sorted(skill_dir.rglob("*.py")):
         cfile = cache_dir / f"{skill_dir.parent.name}_{skill_dir.name}_{py_file.name}c"
-        py_compile.compile(str(py_file), cfile=str(cfile), doraise=True)
+        # Even successful compilation can print a source line with a warning.
+        with warnings.catch_warnings():
+            if private:
+                warnings.simplefilter("ignore")
+            py_compile.compile(str(py_file), cfile=str(cfile), doraise=True)
 
 
 def build_checked(specs: list[SkillSpec], built: Path, agents: list[str] | None) -> int:
@@ -404,7 +431,7 @@ def build_checked(specs: list[SkillSpec], built: Path, agents: list[str] | None)
         for spec in specs:
             try:
                 for directory in render_skills([spec], built, agents):
-                    validate_bundle(directory, Path(tmp))
+                    validate_bundle(directory, Path(tmp), private=spec.source is not None)
                     count += 1
             except (ValueError, py_compile.PyCompileError) as error:
                 if not spec.source:
@@ -516,15 +543,12 @@ def own_changes(folder: Path, wanted: dict[str, tuple]) -> tuple[bool, list[str]
     return recorded is not None, changed
 
 
-def check_owner(item: Item, source: Source | None, adopt: bool) -> bool:
+def check_owner(item: Item, source: Source | None, adopt: bool, snapshot_agent: str) -> bool:
     """Set non-overridable ownership conflicts. Return True for a matching legacy installation."""
     dest = item.path
     if not dest.is_dir() or not (dest / MANAGED_MARKER).is_file():
         if source and os.path.lexists(dest):
             item.status, item.reason = CONFLICT, "existing destination has no managed source record"
-            if dest.is_symlink() and not dest.exists():
-                item.reason = ("missing snapshot does not match this build. Restore the original source revision "
-                               "and symlink mode, or inspect and move the dangling link before retrying")
         return False
     record = marker(dest)
     if "source" in record:
@@ -538,7 +562,7 @@ def check_owner(item: Item, source: Source | None, adopt: bool) -> bool:
                and skill_content(dest) == item.content)
     if matches and dest.is_symlink():
         digest = bundle_digest(item.content)
-        expected = linked_root(source.root / "dist") / digest / item.agent / item.name
+        expected = linked_root(source.root / "dist") / digest / snapshot_agent / item.name
         matches = link_target(dest) == expected and expected.resolve() == expected
     if not matches:
         item.status, item.reason = CONFLICT, "use --adopt only for an identical legacy install from this root"
@@ -550,7 +574,7 @@ def bundle_digest(content: object) -> str:
 
 
 def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path, dist_dir: Path,
-               mode: str, force: bool, adopt: bool) -> Item:
+               mode: str, force: bool, adopt: bool, agents: list[str]) -> Item:
     """Compare one finished folder with its destination. Links point to content-addressed snapshots."""
     name, source = spec.name, spec.source
     wanted = skill_content(staged)
@@ -558,9 +582,17 @@ def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path
     link_root = home / STATE / source.id / "linked" if source else linked_root(dist_dir)
     snapshot: Path | None = None
     target = link_target(dest) if dest.is_symlink() else None
+    snapshot_agent = agent
+    if source and target and target.parent.name != agent:
+        # A shared skills directory has just one link. Reuse its agent only for
+        # the same destination. check_items still rejects differing outputs.
+        other = target.parent.name
+        if (other in spec.targets and (spec.kind == "shared" or other in agents)
+                and location(home / AGENT_INSTALL_REL[other] / name) == location(dest)):
+            snapshot_agent = other
     if mode == "symlink":
         identity = [source.owner(), wanted] if source else wanted
-        snapshot = link_root / bundle_digest(identity) / agent / name
+        snapshot = link_root / bundle_digest(identity) / snapshot_agent / name
         if source and snapshot.resolve() != snapshot:
             item.status, item.reason = CONFLICT, f"snapshot path contains a symbolic link: {snapshot}"
             return item
@@ -572,7 +604,17 @@ def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path
     # A missing snapshot has no marker. Only the exact destination derived from the
     # registered root, source ID, content, agent and name can be rebuilt in place.
     restore = bool(source and snapshot and target == snapshot and item.seen[snapshot] == ("nothing",))
-    adopting = False if restore else check_owner(item, source, adopt)
+    source_snapshot = bool(source and target and target.parent.parent.parent == link_root
+                           and target.parts[-2:] == (snapshot_agent, name))
+    if source and target and not restore and not dest.exists():
+        item.status = CONFLICT
+        if source_snapshot:
+            item.reason = ("missing snapshot does not match this build. Restore the original source revision "
+                           "and symlink mode, or inspect and move the dangling link before retrying")
+        else:
+            item.reason = f"broken link to {target}. Inspect and move the link before retrying"
+        return item
+    adopting = False if restore else check_owner(item, source, adopt, snapshot_agent)
     if item.status == CONFLICT:
         return item
 
@@ -582,8 +624,7 @@ def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path
             bundles == location(dist_dir) or bundles.parent == location(linked_root(dist_dir))
         )
         if source:
-            ours = adopting or (bundles.parent == link_root
-                                and target.parts[-2:] == (agent, name) and target.resolve() == target)
+            ours = adopting or (source_snapshot and target.resolve() == target)
             if not ours:
                 item.status, item.reason = CONFLICT, "link points outside this source's snapshots"
                 return item
@@ -727,7 +768,7 @@ def install_skills(
                 write_record(staged, spec.name, spec.source)
 
                 dest = home_dir / AGENT_INSTALL_REL[agent] / spec.name
-                skill = plan_skill(spec, agent, staged, dest, home_dir, dist_dir, effective_mode, force, adopt)
+                skill = plan_skill(spec, agent, staged, dest, home_dir, dist_dir, effective_mode, force, adopt, agents)
                 profiles = plan_profile_links(home_dir, agent, spec.name, Path("config/skills") / spec.name,
                                               dest, force, external=spec.source is not None)
                 for item in [skill, *profiles]:
