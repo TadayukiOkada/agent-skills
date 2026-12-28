@@ -60,11 +60,18 @@ python3 -B examples/hub-demo/demo.py
 ```sh
 make check             # build dist/, validate links/frontmatter/syntax, run unit & hygiene tests
 make build             # render skill bundles into dist/
-make install-dry-run   # preview installation targets across claude, codex, agy, and pi
-make install           # install managed skill copies (pass FORCE=1 to replace unmanaged directories)
+make install-dry-run   # show what would be new, updated, unchanged, or in conflict; changes nothing
+make install           # install the skills, unless anything is in conflict
 ```
 
-Optional overrides: `AGENTS=claude,codex,agy,pi`, `MODE=copy` (or `symlink`), `FORCE=1`.
+By default this installs every skill for the agents that already have a configuration folder in your home (`~/.claude`, `~/.codex`, `~/.gemini/config`, `~/.pi/agent`). Choose for yourself with `AGENTS` and `SKILLS`; an agent named here is set up even without a folder:
+
+```sh
+make install-dry-run AGENTS=codex SKILLS=hub-coord,hub-knowledge
+make install AGENTS=codex SKILLS=hub-coord,hub-knowledge
+```
+
+Every destination is checked before the first one is written. If a folder, file, or link that was not installed from here is in the way, nothing at all is changed: move it away, or pass `FORCE=1` to replace it (**this deletes what was there**). An update replaces the whole skill folder, so keep your own notes outside it; the preview lists files that would be removed. The exit status of `tools/skills_cli.py` is 0 if everything is or could be installed, 1 for a conflict or a failed write, and 2 for invalid arguments; `--json` prints the same report for scripts.
 
 ### 2. Install Host-Wide Rules
 
@@ -82,7 +89,7 @@ make install-rules
 | `agy` | `~/.gemini/config/AGENTS.md` (linked by each `agy` profile) |
 | `pi` | `~/.pi/agent/AGENTS.md` (standalone `pi`, and inherited by `agentiac code` when configured) |
 
-Each generated file carries a SHA-256 header marker; install refuses to overwrite unmanaged or hand-edited files unless `FORCE=1` (keeping a timestamped backup). Codex, `agy`, and `pi` outputs are checked against `~/.config/agent-skills/private-literals.txt`; keep Claude-only host details in the overlay's `claude.md`. Always edit sources rather than generated files.
+Without `AGENTS`, only agents that already have a configuration folder get a rules file. Each generated file carries a SHA-256 header marker; install refuses to overwrite unmanaged or hand-edited files unless `FORCE=1` (keeping a timestamped backup). Codex, `agy`, and `pi` outputs are checked against `~/.config/agent-skills/private-literals.txt`; keep Claude-only host details in the overlay's `claude.md`. Always edit sources rather than generated files.
 
 ### 3. Install and Initialize `agent-hub` (Optional)
 

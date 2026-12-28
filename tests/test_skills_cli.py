@@ -1,9 +1,15 @@
 """Tests for tools/skills_cli.py."""
 
 import importlib.util
+import io
+import json
+import os
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -61,87 +67,417 @@ class SkillsCliTests(unittest.TestCase):
                 self.assertTrue((target / "scripts" / "helper.sh").is_file())
             self.assertFalse((dist / "codex" / "demo-shared").exists())
 
-    def test_install_copy_dry_run_force_and_overlays(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            dist = base / "dist"
-            home = base / "home"
-            overlay = base / "overlay"
-            (overlay / "external-agents").mkdir(parents=True)
-            host_md = overlay / "external-agents" / "host.md"
-            host_md.write_text("# Private host notes\n", encoding="utf-8")
 
-            # Existing agy profiles
-            for acct in ("primary", "secondary"):
-                (home / ".local" / "share" / "agy-profiles" / acct / ".gemini").mkdir(parents=True)
+def snapshot(root: Path) -> dict[str, tuple]:
+    """Everything below root, including link targets, content, modes and modification times."""
+    found = {}
+    for path in sorted(root.rglob("*")):
+        rel, info = str(path.relative_to(root)), path.lstat()
+        if path.is_symlink():
+            found[rel] = ("link", os.readlink(path))
+        elif path.is_dir():
+            found[rel] = ("dir", info.st_mode)
+        else:
+            found[rel] = ("file", info.st_mode, info.st_mtime_ns, path.read_bytes())
+    return found
 
-            # Create an unmanaged directory under claude skills
-            unmanaged = home / ".claude" / "skills" / "external-agents"
-            unmanaged.mkdir(parents=True)
-            (unmanaged / "custom.txt").write_text("keep me", encoding="utf-8")
 
-            # Dry run reports unmanaged path cleanly
-            rc = skills_cli.install_skills(
-                REPO_ROOT, dist, home, overlay, mode="copy", dry_run=True
-            )
-            self.assertEqual(rc, 0)
-            self.assertTrue((unmanaged / "custom.txt").is_file())
-            self.assertFalse((home / ".codex" / "skills" / "external-agents").exists())
+def remove(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink()
 
-            # Real install without --force refuses unmanaged path and leaves it intact
-            rc = skills_cli.install_skills(
-                REPO_ROOT, dist, home, overlay, mode="copy", force=False, dry_run=False
-            )
-            self.assertEqual(rc, 1)
-            self.assertTrue((unmanaged / "custom.txt").is_file())
 
-            # Install with --force replaces unmanaged dir and links overlay + profiles
-            rc = skills_cli.install_skills(
-                REPO_ROOT, dist, home, overlay, mode="copy", force=True, dry_run=False
-            )
-            self.assertEqual(rc, 0)
-            self.assertFalse((unmanaged / "custom.txt").exists())
-            self.assertTrue((unmanaged / ".managed-by-agent-skills").is_file())
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.repo = self.root / "repo"
+        shutil.copytree(REPO_ROOT / "skills", self.repo / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+        self.dist = self.repo / "dist"
+        self.linked = self.repo / "dist-linked"
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.overlay = self.root / "overlay"
 
-            for dest in (
-                home / ".claude" / "skills" / "external-agents",
-                home / ".codex" / "skills" / "external-agents",
-                home / ".gemini" / "config" / "skills" / "external-agents",
-            ):
-                link = dest / "references" / "host.md"
-                self.assertTrue(link.is_symlink())
-                self.assertEqual(link.resolve(), host_md.resolve())
+    def run_cli(self, command, *args):
+        """Return (exit status, JSON report or None, stderr)."""
+        argv = ["--repo-root", str(self.repo), command, *args]
+        if command == "install":
+            argv += ["--home", str(self.home), "--overlay-dir", str(self.overlay), "--json"]
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = skills_cli.main(argv)
+        return rc, json.loads(out.getvalue()) if command == "install" else None, err.getvalue()
 
-            for acct in ("primary", "secondary"):
-                p_link = home / ".local" / "share" / "agy-profiles" / acct / ".gemini" / "config" / "skills" / "external-agents"
-                self.assertTrue(p_link.is_symlink())
-                self.assertEqual(
-                    p_link.resolve(),
-                    (home / ".gemini" / "config" / "skills" / "external-agents").resolve(),
-                )
+    def install(self, *args, rc=0):
+        code, report, err = self.run_cli("install", *args)
+        self.assertEqual(code, rc, report or err)
+        self.assertEqual(report["ok"], rc == 0)
+        return report
 
-            # Re-install without --force succeeds because .managed-by-agent-skills is present
-            rc = skills_cli.install_skills(
-                REPO_ROOT, dist, home, overlay, mode="copy", force=False, dry_run=False
-            )
-            self.assertEqual(rc, 0)
+    def agent_folders(self, *names):
+        for name in names:
+            (self.home / name).mkdir(parents=True, exist_ok=True)
 
-    def test_install_symlink_mode(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            dist = base / "dist"
-            home = base / "home"
-            overlay = base / "overlay"
-            rc = skills_cli.install_skills(
-                REPO_ROOT, dist, home, overlay, mode="symlink"
-            )
-            self.assertEqual(rc, 0)
-            codex_dest = home / ".codex" / "skills" / "external-agents"
-            self.assertTrue(codex_dest.is_symlink())
-            self.assertEqual(codex_dest.resolve(), (dist / "codex" / "external-agents").resolve())
-            pi_hub = home / ".pi" / "agent" / "skills" / "hub-coord"
-            self.assertTrue(pi_hub.is_symlink())
-            self.assertEqual(pi_hub.resolve(), (dist / "pi" / "hub-coord").resolve())
+    def agy_profiles(self):
+        self.agent_folders(*(f".local/share/agy-profiles/{acct}/.gemini" for acct in ("primary", "secondary")))
+        return [self.home / f".local/share/agy-profiles/{acct}/.gemini/config/skills" for acct in ("primary", "secondary")]
+
+    def change_source(self, text="\nchanged in the source\n"):
+        with open(self.repo / "skills/hub-coord/SKILL.md", "a", encoding="utf-8") as fh:
+            fh.write(text)
+
+    # -- which agents and skills ---------------------------------------------------------
+
+    def test_default_covers_only_agents_with_a_folder(self):
+        self.agent_folders(".codex", ".pi/agent")
+        report = self.install()
+        self.assertEqual({(i["agent"], i["name"]) for i in report["items"]}, {
+            *(("codex", s) for s in ("external-agents", "hub-coord", "hub-knowledge", "project-handoff", "site-capabilities")),
+            ("pi", "hub-coord"), ("pi", "hub-knowledge"),
+        })
+        self.assertEqual(sorted(p.name for p in self.home.iterdir()), [".codex", ".pi"])
+        self.assertIn("claude, agy", report["notes"]["agents_not_found"])
+        self.assertIn("project-handoff", report["notes"]["not_available_pi"])
+
+    def test_default_without_any_agent_folder_asks_for_agents(self):
+        report = self.install(rc=2)
+        self.assertIn("--agents", report["error"])
+        self.assertEqual(snapshot(self.home), {})
+
+    def test_named_agents_and_skills_only(self):
+        self.agent_folders(".claude")
+        self.install("--agents", "codex", "--skills", "hub-coord,hub-knowledge")
+        self.assertEqual(sorted(p.name for p in (self.home / ".codex/skills").iterdir()), ["hub-coord", "hub-knowledge"])
+        self.assertEqual(list((self.home / ".claude").iterdir()), [])
+
+        report = self.install("--agents", "claude,codex,agy,pi")
+        self.assertEqual((len(report["items"]), report["counts"]["unchanged"]), (17, 2))
+        self.assertEqual(self.install("--agents", "claude,codex,agy,pi")["counts"],
+                         {"new": 0, "update": 0, "unchanged": 17, "conflict": 0})
+
+    def test_invalid_selections_exit_2_and_write_nothing(self):
+        self.assertEqual(self.run_cli("build")[0], 0)
+        for args, reason in (
+            (["--agents", "codex", "--skills", "hub-cord"], "unknown skill(s): hub-cord"),
+            (["--agents", "codex", "--skills", "hub-cord", "--no-build"], "unknown skill(s): hub-cord"),
+            (["--agents", "codx"], "unsupported value(s): codx"),
+            (["--agents", "pi", "--skills", "external-agents"], "external-agents is not available for pi"),
+            (["--agents", "pi", "--skills", "hub-coord,external-agents"], "external-agents is not available for pi"),
+        ):
+            with self.subTest(args=args):
+                self.assertIn(reason, self.install(*args, rc=2)["error"])
+                self.assertEqual(snapshot(self.home), {})
+        # A skill that at least one named agent supports is fine; the gap is reported.
+        report = self.install("--agents", "codex,pi", "--skills", "external-agents")
+        self.assertEqual([i["agent"] for i in report["items"]], ["codex"])
+        self.assertIn("external-agents", report["notes"]["not_available_pi"])
+
+    # -- preview and conflicts -----------------------------------------------------------
+
+    def test_preview_changes_nothing(self):
+        self.agy_profiles()
+        for mode in ("copy", "symlink"):
+            with self.subTest(mode=mode):
+                self.run_cli("build")
+                self.install("--agents", "agy,codex", "--mode", mode)
+                self.change_source()
+                before = snapshot(self.root)
+                in_use = (self.home / ".codex/skills/hub-coord/SKILL.md").read_text(encoding="utf-8")
+                report = self.install("--agents", "agy,codex", "--mode", mode, "--dry-run")
+                self.assertEqual((report["counts"]["update"], report["written"]), (2, 0))
+                self.assertEqual(snapshot(self.root), before)
+                self.assertEqual((self.home / ".codex/skills/hub-coord/SKILL.md").read_text(encoding="utf-8"), in_use)
+                self.install("--agents", "agy,codex", "--mode", mode)
+
+    def test_one_conflict_stops_everything(self):
+        profile = self.agy_profiles()[1]
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        target = self.home / ".codex/skills/hub-coord"
+
+        def folder(path):
+            path.mkdir(parents=True)
+            (path / "notes.txt").write_text("mine", encoding="utf-8")
+
+        def file(path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("mine", encoding="utf-8")
+
+        def link(path, to=elsewhere):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.symlink_to(to)
+
+        cases = {
+            "own folder": (target, folder), "own file": (target, file), "own link": (target, link),
+            "broken link": (target, lambda p: link(p, self.root / "gone")),
+            "profile link to something else": (profile / "hub-coord", link),
+            "profile folder": (profile / "hub-coord", folder),
+            "file where the folder belongs": (self.home / ".claude/skills", file),
+        }
+        for name, (path, make) in cases.items():
+            for mode in ("copy", "symlink"):
+                with self.subTest(case=name, mode=mode):
+                    make(path)
+                    before = snapshot(self.root)
+                    for extra in (["--dry-run"], []):
+                        report = self.install("--agents", "claude,codex,agy,pi", "--mode", mode, *extra, rc=1)
+                        self.assertEqual(report["counts"]["conflict"], 5 if path.name == "skills" else 1)
+                        self.assertTrue(all(i["reason"] for i in report["items"] if i["status"] == "conflict"))
+                        self.assertEqual(report["written"], 0)
+                        self.assertEqual(snapshot(self.root), before)
+                    remove(path)
+
+    def test_links_are_judged_by_where_they_really_lead(self):
+        profile = self.agy_profiles()[0]
+        self.run_cli("build")
+        skill = self.home / ".codex/skills/hub-coord"
+        hop = self.root / "far" / "hop"
+        hop.mkdir(parents=True)
+        profile.mkdir(parents=True)
+        (profile / "hop").symlink_to(hop)
+        decoy = os.path.relpath(self.home / ".gemini/config/skills/hub-coord", profile)
+        for name, path, target in (
+            ("other file in dist", skill, self.dist / "codex/hub-knowledge/SKILL.md"),
+            ("another agent's bundle", skill, self.dist / "claude/hub-coord"),
+            ("itself", skill, skill),
+            ("detour through a link", profile / "hub-coord", f"hop/../{decoy}"),
+        ):
+            with self.subTest(case=name):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.symlink_to(target)
+                before = snapshot(self.root)
+                self.assertEqual(self.install("--agents", "codex,agy", "--skills", "hub-coord", rc=1)["counts"]["conflict"], 1)
+                self.assertEqual(snapshot(self.root), before)
+                path.unlink()
+        (profile / "hub-coord").symlink_to(decoy)  # relative, and right
+        report = self.install("--agents", "agy", "--skills", "hub-coord")
+        self.assertEqual(report["items"][1]["status"], "unchanged")
+
+    def test_no_build_never_writes_through_links_in_dist(self):
+        mine = self.root / "mine"
+        mine.mkdir()
+        (mine / "host.md").write_text("mine", encoding="utf-8")
+        (self.overlay / "external-agents").mkdir(parents=True)
+        (self.overlay / "external-agents" / "host.md").write_text("overlay", encoding="utf-8")
+        for name in (skills_cli.MANAGED_MARKER, "references"):
+            with self.subTest(link=name):
+                self.run_cli("build")
+                entry = self.dist / "codex/external-agents" / name
+                if entry.exists():
+                    shutil.rmtree(entry)
+                entry.symlink_to(mine if name == "references" else mine / "host.md")
+                before = snapshot(self.root)
+                for extra in (["--dry-run"], []):
+                    report = self.install("--agents", "codex", "--skills", "external-agents", "--no-build", *extra, rc=2)
+                    self.assertIn("make build", report["error"])
+                    self.assertEqual(snapshot(self.root), before)
+
+    @unittest.skipIf(os.geteuid() == 0, "root may write anywhere")
+    def test_unwritable_folder_is_a_conflict_only_if_something_must_change(self):
+        self.install("--agents", "claude,codex", "--skills", "hub-coord")
+        folder = self.home / ".codex/skills"
+        folder.chmod(0o555)
+        self.addCleanup(folder.chmod, 0o755)
+        self.assertEqual(self.install("--agents", "claude,codex", "--skills", "hub-coord")["counts"]["unchanged"], 2)
+        self.change_source()
+        before = snapshot(self.home)
+        report = self.install("--agents", "claude,codex", "--skills", "hub-coord", rc=1)
+        self.assertIn("no permission", next(i["reason"] for i in report["items"] if i["status"] == "conflict"))
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_force_replaces_what_is_in_the_way(self):
+        profile = self.agy_profiles()[0]
+        mine = self.home / ".claude/skills/hub-coord"
+        mine.mkdir(parents=True)
+        (mine / "notes.txt").write_text("mine", encoding="utf-8")
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "keep.txt").write_text("keep", encoding="utf-8")
+        profile.mkdir(parents=True)
+        (profile / "hub-coord").symlink_to(elsewhere)
+        report = self.install("--agents", "claude,agy", "--skills", "hub-coord", "--force")
+        self.assertEqual(sum("--force" in i["reason"] for i in report["items"]), 2)
+        self.assertFalse((mine / "notes.txt").exists())
+        self.assertTrue((mine / "SKILL.md").is_file())
+        self.assertEqual(os.readlink(profile / "hub-coord"), str(self.home / ".gemini/config/skills/hub-coord"))
+        self.assertEqual((elsewhere / "keep.txt").read_text(encoding="utf-8"), "keep")
+
+    def test_force_removes_read_only_folders(self):
+        locked = self.home / ".codex/skills/hub-coord/locked"
+        locked.mkdir(parents=True)
+        (locked / "file").write_text("x", encoding="utf-8")
+        locked.chmod(0o555)
+        self.assertEqual(self.install("--agents", "codex", "--skills", "hub-coord", "--force")["written"], 1)
+        self.assertEqual([p.name for p in (self.home / ".codex/skills").iterdir()], ["hub-coord"])
+
+    # -- applying ------------------------------------------------------------------------
+
+    def test_copies_link_the_overlay_and_the_agy_profiles(self):
+        profiles = self.agy_profiles()
+        (self.overlay / "external-agents").mkdir(parents=True)
+        host_md = self.overlay / "external-agents" / "host.md"
+        host_md.write_text("# Private host notes\n", encoding="utf-8")
+        self.install("--agents", "claude,codex,agy", "--skills", "external-agents")
+        for rel in (".claude/skills", ".codex/skills", ".gemini/config/skills"):
+            dest = self.home / rel / "external-agents"
+            self.assertTrue((dest / skills_cli.MANAGED_MARKER).is_file())
+            self.assertEqual(os.readlink(dest / "references" / "host.md"), str(host_md))
+        for profile in profiles:
+            self.assertEqual(os.readlink(profile / "external-agents"), str(self.home / ".gemini/config/skills/external-agents"))
+        self.assertEqual(self.install("--agents", "claude,codex,agy", "--skills", "external-agents")["written"], 0)
+
+    def test_update_replaces_only_what_changed_and_names_removed_files(self):
+        self.install("--agents", "codex", "--skills", "hub-coord,hub-knowledge")
+        dest = self.home / ".codex/skills/hub-coord"
+        (dest / "__pycache__").mkdir()  # left behind by running a skill's script; not a change
+        self.assertEqual(self.install("--agents", "codex", "--skills", "hub-coord")["counts"]["unchanged"], 1)
+        (dest / "notes.txt").write_text("mine", encoding="utf-8")
+        other = snapshot(self.home / ".codex/skills/hub-knowledge")
+        self.change_source()
+        report = self.install("--agents", "codex", "--skills", "hub-coord,hub-knowledge", "--dry-run")
+        self.assertEqual([(i["name"], i["status"], i["reason"]) for i in report["items"]],
+                         [("hub-coord", "update", "removes notes.txt"), ("hub-knowledge", "unchanged", "")])
+        self.install("--agents", "codex", "--skills", "hub-coord,hub-knowledge")
+        self.assertIn("changed in the source", (dest / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual(snapshot(self.home / ".codex/skills/hub-knowledge"), other)
+        self.assertEqual(sorted(p.name for p in dest.parent.iterdir()), ["hub-coord", "hub-knowledge"])
+
+    def test_links_survive_build_clean_and_later_installs(self):
+        skill = self.home / ".codex/skills/hub-coord"
+        self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink")
+        first = skill.resolve()
+        self.assertEqual((first.name, first.is_relative_to(self.linked)), ("hub-coord", True))
+        old = (skill / "SKILL.md").read_text(encoding="utf-8")
+
+        self.change_source()
+        self.assertEqual(self.run_cli("build")[0], 0)
+        self.assertEqual((skill / "SKILL.md").read_text(encoding="utf-8"), old)
+        shutil.rmtree(self.dist)  # make clean
+        self.assertEqual((skill / "SKILL.md").read_text(encoding="utf-8"), old)
+
+        self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink")
+        self.assertNotEqual(skill.resolve(), first)
+        self.assertIn("changed in the source", (skill / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual((first / "SKILL.md").read_text(encoding="utf-8"), old)  # for sessions still using it
+
+        # A link into dist/, as earlier versions made it, counts as ours; so does switching modes.
+        self.run_cli("build")
+        skill.unlink()
+        skill.symlink_to(self.dist / "codex" / "hub-coord")
+        for mode, is_link in (("symlink", True), ("copy", False), ("symlink", True)):
+            self.assertEqual(self.install("--agents", "codex", "--skills", "hub-coord", "--mode", mode)["counts"]["update"], 1)
+            self.assertEqual(skill.is_symlink(), is_link)
+
+        (skill / "SKILL.md").write_text("edited through the link", encoding="utf-8")
+        report = self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink", rc=1)
+        self.assertIn("changed by hand", report["items"][0]["reason"])
+
+        kept = skill.resolve()
+        shutil.rmtree(kept)
+        kept.write_text("a file of mine", encoding="utf-8")
+        self.install("--agents", "codex", "--skills", "hub-coord", "--mode", "symlink", rc=1)
+        self.assertEqual(kept.read_text(encoding="utf-8"), "a file of mine")
+
+    def test_no_build_installs_what_was_built(self):
+        self.assertIn("make build", self.install("--agents", "codex", "--no-build", rc=2)["error"])
+        self.run_cli("build")
+        self.change_source()
+        self.install("--agents", "codex", "--skills", "hub-coord", "--no-build")
+        installed = (self.home / ".codex/skills/hub-coord/SKILL.md").read_text(encoding="utf-8")
+        self.assertNotIn("changed in the source", installed)
+
+    def test_profile_that_shares_the_whole_folder_is_left_alone(self):
+        profile = self.agy_profiles()[0]
+        shared = self.home / ".gemini/config/skills"
+        shared.mkdir(parents=True)
+        profile.parent.mkdir()
+        profile.symlink_to(shared)
+        for _ in range(2):
+            self.install("--agents", "agy", "--skills", "hub-coord", "--force")
+            self.assertTrue((shared / "hub-coord/SKILL.md").is_file())
+            self.assertFalse((shared / "hub-coord").is_symlink())
+
+    def test_failed_write_keeps_the_old_version_and_is_reported(self):
+        self.install("--agents", "claude,codex", "--skills", "hub-coord")
+        self.change_source()
+        before = snapshot(self.home / ".codex")
+        real_copytree = shutil.copytree
+
+        def full_disk(src, dst, **kwargs):
+            if ".codex" in str(dst):
+                Path(dst).mkdir()
+                raise OSError(28, "No space left on device")
+            return real_copytree(src, dst, **kwargs)
+
+        with mock.patch.object(skills_cli.shutil, "copytree", full_disk):
+            report = self.install("--agents", "claude,codex", "--skills", "hub-coord", rc=1)
+        self.assertEqual(report["written"], 1)
+        self.assertIn("No space left", report["error"])
+        self.assertEqual({k: v for k, v in snapshot(self.home / ".codex").items() if v[0] != "dir"},
+                         {k: v for k, v in before.items() if v[0] != "dir"})
+
+    def test_interrupted_swap_restores_the_old_version(self):
+        self.install("--agents", "codex", "--skills", "hub-coord")
+        dest = self.home / ".codex/skills/hub-coord"
+        before = {k: v for k, v in snapshot(dest).items()}
+        self.change_source()
+        real_rename = os.rename
+        for stop in (KeyboardInterrupt(), OSError(5, "Input/output error")):
+            for failures in (1, 2):  # the swap itself, and then also putting the old version back
+                with self.subTest(stop=type(stop).__name__, failures=failures):
+                    left = [stop] * failures
+
+                    def rename(src, dst):
+                        if Path(dst) == dest and left:
+                            raise left.pop()
+                        real_rename(src, dst)
+
+                    with mock.patch.object(skills_cli.os, "rename", rename):
+                        if isinstance(stop, KeyboardInterrupt):
+                            with self.assertRaises(KeyboardInterrupt):
+                                self.install("--agents", "codex", "--skills", "hub-coord")
+                        else:
+                            self.install("--agents", "codex", "--skills", "hub-coord", rc=1)
+                    if failures == 2:
+                        (kept,) = dest.parent.glob(".hub-coord.*/old")
+                        real_rename(kept, dest)
+                        shutil.rmtree(kept.parent)
+                    self.assertEqual(snapshot(dest), before)
+                    self.assertEqual([p.name for p in dest.parent.iterdir()], ["hub-coord"])
+
+    def test_agents_that_share_one_folder(self):
+        self.agent_folders(".claude/skills", ".codex")
+        (self.home / ".codex/skills").symlink_to(self.home / ".claude/skills")
+        for _ in range(2):  # the same content for both: written once, and stable
+            report = self.install("--agents", "claude,codex", "--skills", "hub-coord")
+            self.assertIn("same place", report["items"][1]["reason"])
+        self.assertEqual(report["counts"]["unchanged"], 2)
+        before = snapshot(self.home)
+        report = self.install("--agents", "claude,codex", "--skills", "external-agents", "--force", rc=1)
+        self.assertIn("needs different content", report["items"][1]["reason"])
+        self.assertEqual(snapshot(self.home), before)
+
+    def test_text_report_says_what_happened(self):
+        for args, rc, expected in ((["--dry-run"], 0, "Preview: 1 new"), ([], 0, "Done: 1 new"), ([], 0, "1 unchanged")):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(skills_cli.main(["--repo-root", str(self.repo), "install", "--agents", "codex", "--skills",
+                                                  "hub-coord", "--home", str(self.home), "--overlay-dir", str(self.overlay), *args]), rc)
+            self.assertIn(expected, out.getvalue())
+            self.assertEqual(err.getvalue(), "")
+
+    def test_validate_refuses_leftovers_of_removed_skills(self):
+        self.run_cli("build")
+        self.assertEqual(self.run_cli("validate")[0], 0)
+        shutil.rmtree(self.repo / "skills/hub-coord")
+        self.run_cli("build")
+        rc, _, err = self.run_cli("validate")
+        self.assertEqual(rc, 2)
+        self.assertIn("make clean", err)
 
 
 if __name__ == "__main__":

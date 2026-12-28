@@ -38,7 +38,7 @@ make install-rules-dry-run
 make install-rules
 ```
 
-This installs `hub-coord` and `hub-knowledge` for `claude`, `codex`, `agy`, and `pi`, and renders the host-wide coordination and confidentiality rules into each agent's rules file.
+This installs `hub-coord` and `hub-knowledge` (with the other skills; add `SKILLS=hub-coord,hub-knowledge` for these two only) for each of `claude`, `codex`, `agy`, and `pi` that has a configuration folder in your home, and renders the host-wide coordination and confidentiality rules into each agent's rules file.
 
 ### 2. Install `agent-hub` Runtime and Launchers
 

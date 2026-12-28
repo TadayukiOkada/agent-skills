@@ -7,7 +7,7 @@ import unittest
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SKIP_DIRS = {".git", "dist", "local", "__pycache__", ".venv", ".pytest_cache"}
+SKIP_DIRS = {".git", "dist", "dist-linked", "local", "__pycache__", ".venv", ".pytest_cache"}
 
 SENSITIVE_PATTERNS = (
     ("home_path", re.compile(r"/(?:home|Users)/[A-Za-z0-9._-]+")),

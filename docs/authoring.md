@@ -19,6 +19,10 @@ Every skill lives under `skills/<name>/` and declares a `skill.json` manifest:
 - `targets` (array of strings): Non-empty subset of `["claude", "codex", "agy", "pi"]`.
 - `host_overlay` (string, optional): Subdirectory under `~/.config/agent-skills/` whose `host.md` is symlinked to `references/host.md` during `copy` installation.
 
+### Trying Changes While You Develop
+
+`make build` and `make check` write to `dist/` only; installed skills never change until you run `make install` again. With `MODE=symlink`, the installed skill is a link to a snapshot in `dist-linked/<hash>/` instead of a copy. A later install adds a new snapshot and moves the link, so sessions that are using the old one are not disturbed. Edit skills in `skills/`, not through the link: an edited snapshot stops the next install, and `FORCE=1` overwrites it. Delete `dist-linked/` only after nothing links to it. Use the default `MODE=copy` for normal installations.
+
 ### 1. Adding a `shared` Skill
 
 Use `kind: "shared"` whenever the exact same `SKILL.md` works across all target agents:

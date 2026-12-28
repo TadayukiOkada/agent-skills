@@ -1,4 +1,5 @@
 dist/
+dist-linked/
 local/
 __pycache__/
 *.py[cod]
