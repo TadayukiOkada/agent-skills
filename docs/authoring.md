@@ -2,7 +2,8 @@
 
 ## Skill Kinds
 
-Every skill lives under `skills/<name>/` and declares a `skill.json` manifest:
+Every bundled skill lives under `skills/<name>/` and declares a `skill.json` manifest.
+[Registered local sources](local-sources.md) can also provide a standalone `SKILL.md`.
 
 ```json
 {

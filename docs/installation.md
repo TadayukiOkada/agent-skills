@@ -20,6 +20,8 @@ The skills go to the home in `$HOME`. The hub goes to the home of your login use
 
 ## Choosing agents and skills
 
+To include skills from other folders, see [Local sources](local-sources.md). The commands here work with the bundled skills.
+
 By default you get every skill, for the agents that already have a settings folder (`~/.claude`, `~/.codex`, `~/.gemini/config`, `~/.pi/agent`). An agent that you name is set up even without one:
 
 ```sh

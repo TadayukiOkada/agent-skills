@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Register local skill folders in `~/.config/agent-skills/sources.json`. Use `make list`, `make plan`
+  and `make install-all` to work with the combined set. The existing build and install commands
+  keep their original scope. See [Local sources](docs/local-sources.md) for migration from
+  `--repo-root` and direct loading by an agent.
+
 ## 0.2.0 (2026-12-27)
 
 The first public version. It contains hub 0.1.1, which has its own version number. If you installed from an earlier checkout, note what changed:
