@@ -32,10 +32,13 @@ As soon as the first session is done, the second one gets the resource. [The dem
 
 ```sh
 python3 tools/install_hub.py --apply
+~/.local/bin/agent-hub init
 python3 tools/skills_cli.py install --skills hub-coord,hub-knowledge
 ```
 
-Leave out `--apply`, or add `--dry-run` to the second command, to see first what would change. Both commands check every destination before they write anything. If something that is not theirs is in the way, or if you edited an installed skill, they stop and leave everything as it was. See [Installation](docs/installation.md) for what goes where, updates, and how to go back.
+`init` creates the hub's database, or keeps the one you have. Your agents also need `~/.local/bin` on their `PATH`.
+
+Leave out `--apply`, or add `--dry-run` to the last command, to see first what would change. Both installers check every destination before they write anything. If something that is not theirs is in the way, or if you edited an installed skill, they stop and leave everything as it was. See [Installation](docs/installation.md) for what goes where, updates, and how to go back.
 
 ## What works, and what it needs
 

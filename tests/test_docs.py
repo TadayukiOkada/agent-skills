@@ -107,6 +107,25 @@ class DocsTests(unittest.TestCase):
         self.assertEqual(files(), before)
         self.assertEqual(list(repo.rglob("__pycache__")), [])
 
+    def test_readme_setup_leaves_a_working_hub(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        home, repo = root / "home", root / "repo"
+        self.copy_repo(repo, home)
+        (home / ".codex").mkdir(parents=True)
+        page = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        ((_, commands),) = FENCE.findall(page.split("## Set it up", 1)[1].split("\n## ", 1)[0])
+        # One step per command, so that a failure is not hidden by the command after it.
+        setup = commands.splitlines(keepends=True)
+        first_task = '"$HOME/.local/bin/agent-hub" task create --project notes --title "First task" --actor codex\n'
+        count = '"$HOME/.local/bin/agent-hub" task list --project notes | grep -c \'"task_id"\'\n'
+        # Following the page again keeps the database.
+        results = self.run_steps([*setup, first_task, *setup, count], home, repo)
+        self.assertEqual([status for _, status in results], [0] * len(results), results)
+        self.assertEqual(results[-1][0], "1\n")
+        self.assertTrue((home / ".codex/skills/hub-coord/SKILL.md").is_file())
+
     def test_trial_spares_existing_skills_hub_files_and_profile_links(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
