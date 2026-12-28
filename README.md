@@ -30,7 +30,7 @@ As soon as the first session is done, the second one gets the resource. [The dem
 
 [Getting started](docs/getting-started.md) lets you try the hub and two skills in a temporary folder. For a permanent installation, check the [SQLite requirements](docs/agent-hub.md#prerequisites) and run the following blocks from the root of the clone.
 
-The skills go to agents with settings folders in `$HOME`. To [choose agents](docs/installation.md#choosing-agents-and-skills), add the same option (such as `--agents codex`) to both `skills_cli.py` commands.
+The skills go to agents with settings folders in `$HOME`. To [choose agents](docs/installation.md#choosing-agents-and-skills), add the same option (such as `--agents codex`) to both `tools/skills_cli.py` commands.
 
 Preview the destinations without changing your files or database.
 
@@ -75,6 +75,7 @@ It is developed and tested on Linux with Python 3.10 and 3.12. Other systems are
 
 - [Getting started](docs/getting-started.md): from a clone to two sessions that share a lock.
 - [Installation](docs/installation.md): destinations, choosing agents and skills, updates, backups, removal.
+- [Local sources](docs/local-sources.md) explains how to install your own skills alongside the bundled ones and limit which agents receive them.
 - [`agent-hub` guide](docs/agent-hub.md): all commands, MCP, backup and recovery, exit codes.
 - [Authoring skills](docs/authoring.md) and [Contributing](CONTRIBUTING.md): how to change something and check it.
 - [Changelog](CHANGELOG.md)

@@ -12,6 +12,7 @@ import re
 import shutil
 import sys
 import tempfile
+import warnings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # a preview changes nothing, not even this checkout
@@ -22,6 +23,7 @@ from install_common import (  # noqa: E402
     UNCHANGED,
     UPDATE,
     Item,
+    check_unchanged,
     describe,
     finish_plan,
     is_folder,
@@ -32,9 +34,8 @@ from install_common import (  # noqa: E402
     tree_entries,
     unusable_parent,
 )
+from skill_sources import NAME_RE, REGISTRY, STATE, SUPPORTED_AGENTS, Source, check_tree, read_sources  # noqa: E402
 
-
-SUPPORTED_AGENTS = ("claude", "codex", "agy", "pi")
 AGENT_INSTALL_REL = {
     "claude": Path(".claude/skills"),
     "codex": Path(".codex/skills"),
@@ -47,9 +48,9 @@ AGENT_TILDE_PREFIX = {
     "agy": "~/.gemini/config/skills",
     "pi": "~/.pi/agent/skills",
 }
-NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+QUOTED_SCALAR_RE = re.compile(r"'(?:[^']|'')*'(?!')|" r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 MANAGED_MARKER = ".managed-by-agent-skills"
 
 
@@ -60,6 +61,11 @@ class SkillSpec:
     targets: tuple[str, ...]
     host_overlay: str | None
     source_dir: Path
+    source: Source | None = None
+
+    @property
+    def source_id(self) -> str:
+        return self.source.id if self.source else "builtin"
 
 
 def repo_root_default() -> Path:
@@ -79,7 +85,7 @@ def parse_csv_arg(value: str | None, valid: tuple[str, ...] | None = None) -> li
     return list(dict.fromkeys(items))
 
 
-def discover_skills(repo_root: Path) -> list[SkillSpec]:
+def discover_skills(repo_root: Path, source: Source | None = None) -> list[SkillSpec]:
     skills_dir = repo_root / "skills"
     if not skills_dir.is_dir():
         return []
@@ -88,28 +94,52 @@ def discover_skills(repo_root: Path) -> list[SkillSpec]:
         if not entry.is_dir():
             continue
         manifest_path = entry / "skill.json"
-        if not manifest_path.is_file():
-            raise ValueError(f"missing skill.json in {entry}")
-        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        label = f"{source.id}/{entry.name}" if source else str(entry)
+        if source and not manifest_path.is_file() and (entry / "SKILL.md").is_file():
+            if not NAME_RE.fullmatch(entry.name):
+                raise ValueError(f"{label}: invalid skill directory name. Use lowercase ASCII letters "
+                                 "and digits separated by single hyphens")
+            data = {"name": entry.name, "kind": "shared", "targets": list(source.agents)}
+        elif not manifest_path.is_file():
+            expected = "skill.json or SKILL.md" if source else "skill.json"
+            raise ValueError(f"{label}: missing {expected}")
+        else:
+            try:
+                data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as error:
+                raise ValueError(f"{label}/skill.json: invalid JSON at line {error.lineno}, column {error.colno}") from None
+            except UnicodeDecodeError:
+                raise ValueError(f"{label}/skill.json: expected UTF-8") from None
+        if not isinstance(data, dict):
+            raise ValueError(f"{label}/skill.json: expected a JSON object")
         name = data.get("name")
         kind = data.get("kind")
         targets = data.get("targets")
         host_overlay = data.get("host_overlay")
 
-        if not isinstance(name, str) or name != entry.name or not NAME_RE.match(name):
-            raise ValueError(f"invalid skill name in {manifest_path}: {name!r}")
+        if not isinstance(name, str) or name != entry.name or not NAME_RE.fullmatch(name):
+            raise ValueError(f"{label}/skill.json: invalid name or mismatch with directory")
         if kind not in ("shared", "per-agent"):
-            raise ValueError(f"invalid skill kind in {manifest_path}: {kind!r}")
+            raise ValueError(f"{label}/skill.json: kind must be shared or per-agent")
         if (
             not isinstance(targets, list)
             or not targets
             or any(t not in SUPPORTED_AGENTS for t in targets)
             or len(set(targets)) != len(targets)
         ):
-            raise ValueError(f"invalid targets in {manifest_path}: {targets!r}")
+            raise ValueError(f"{label}/skill.json: expected distinct supported targets")
         if host_overlay is not None:
             if not isinstance(host_overlay, str) or not host_overlay or "/" in host_overlay or ".." in host_overlay:
-                raise ValueError(f"invalid host_overlay in {manifest_path}: {host_overlay!r}")
+                raise ValueError(f"{label}/skill.json: invalid host_overlay")
+        if source:
+            allowed = source.targets.get(name, source.agents)
+            if name in source.targets and not set(allowed) <= set(targets):
+                raise ValueError(f"{label}: sources.json targets exceed the skill.json targets")
+            targets = [a for a in targets if a in allowed]
+            if not targets:
+                raise ValueError(f"{label}: no manifest target is allowed by sources.json")
+            if (entry / MANAGED_MARKER).exists():
+                raise ValueError(f"{label}: reserved installer record in skill directory")
 
         specs.append(
             SkillSpec(
@@ -118,9 +148,53 @@ def discover_skills(repo_root: Path) -> list[SkillSpec]:
                 targets=tuple(targets),
                 host_overlay=host_overlay,
                 source_dir=entry,
+                source=source,
             )
         )
+    if source:
+        unknown = sorted(source.targets.keys() - {s.name for s in specs})
+        if unknown:
+            raise ValueError(f"{source.id}: unknown skill in sources.json targets: {name_some(unknown)}")
+        if not specs:
+            raise ValueError(f"{source.id}: no skills found in skills/")
     return specs
+
+
+def registered_sources(repo: Path, home: Path) -> list[Source]:
+    destinations = [home / rel for rel in AGENT_INSTALL_REL.values()]
+    destinations.extend(home / ".local/share/agy-profiles" / profile / ".gemini/config/skills"
+                        for profile in AGY_PROFILES)
+    destinations.extend([home / STATE, home / BACKUPS_REL])
+    return read_sources(home, repo, destinations)
+
+
+def catalog(
+    repo: Path, home: Path, selected: str | None, all_sources: bool,
+) -> tuple[list[SkillSpec], list[tuple[Source, tuple]]]:
+    """Return specs and the inputs to recheck before committing a combined plan."""
+    specs = discover_skills(repo)
+    inputs = []
+    if selected is None and not all_sources:
+        return specs, inputs
+    owners = {s.name: s.source_id for s in specs}
+    for source in registered_sources(repo, home):
+        inputs.append((source, check_tree(source)))
+        for spec in discover_skills(source.root, source):
+            if spec.name in owners:
+                raise OSError(f"{spec.name} is defined by both {owners[spec.name]} and {source.id}")
+            owners[spec.name] = source.id
+            specs.append(spec)
+    if selected is not None:
+        specs = [s for s in specs if s.source_id == selected]
+        if not specs:
+            available = ["builtin", *(source.id for source, _ in inputs)]
+            raise ValueError(f"unknown source ID {selected!r}. Checked {home / REGISTRY}. "
+                             f"Available IDs: {', '.join(available)}")
+    return specs, inputs
+
+
+def no_sources_note(home: Path) -> str:
+    return f"No local sources registered in {home / REGISTRY}. Only bundled skills are included."
 
 
 def select_skills(specs: list[SkillSpec], names: list[str] | None) -> list[SkillSpec]:
@@ -159,6 +233,26 @@ def build_skills(
     agent_filter: list[str] | None = None,
 ) -> list[Path]:
     specs = select_skills(discover_skills(repo_root), skill_filter)
+    return render_skills(specs, dist_dir, agent_filter)
+
+
+class BundleError(ValueError):
+    """Only the fixed reason may appear in a registered source's report."""
+
+    def __init__(self, reason: str, detail: str = ""):
+        self.reason = reason
+        self.detail = detail
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+
+
+def read_bundle_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise BundleError("expected UTF-8 text", str(path)) from None
+
+
+def render_skills(specs: list[SkillSpec], dist_dir: Path, agent_filter: list[str] | None) -> list[Path]:
     agents_allowed = set(agent_filter) if agent_filter is not None else set(SUPPORTED_AGENTS)
     built_dirs: list[Path] = []
 
@@ -172,20 +266,20 @@ def build_skills(
 
             if spec.kind == "shared":
                 if not (spec.source_dir / "SKILL.md").is_file():
-                    raise ValueError(f"shared skill {spec.name} missing SKILL.md")
+                    raise BundleError("missing SKILL.md", spec.name)
                 copy_tree_filtered(spec.source_dir, out_dir, {"skill.json"})
             else:
                 common_dir = spec.source_dir / "common"
                 common_md = common_dir / "SKILL.common.md"
                 target_md = spec.source_dir / "targets" / f"{agent}.md"
                 if not common_md.is_file():
-                    raise ValueError(f"per-agent skill {spec.name} missing {common_md}")
+                    raise BundleError("missing common/SKILL.common.md", spec.name)
                 if not target_md.is_file():
-                    raise ValueError(f"per-agent skill {spec.name} missing {target_md}")
+                    raise BundleError(f"missing targets/{agent}.md", spec.name)
 
                 copy_tree_filtered(common_dir, out_dir, {"SKILL.common.md"})
                 overlay_name = spec.host_overlay or spec.name
-                common_body = common_md.read_text(encoding="utf-8").rstrip("\n")
+                common_body = read_bundle_text(common_md).rstrip("\n")
                 mapping = {
                     "COMMON": common_body,
                     "AGENT": agent,
@@ -193,7 +287,7 @@ def build_skills(
                     "HOST_OVERLAY_DIR": f"~/.config/agent-skills/{overlay_name}",
                 }
                 # Render target first so {{COMMON}} expands, then expand placeholders inside {{COMMON}}.
-                rendered = render_templates(target_md.read_text(encoding="utf-8"), {"COMMON": common_body})
+                rendered = render_templates(read_bundle_text(target_md), {"COMMON": common_body})
                 rendered = render_templates(rendered, {k: v for k, v in mapping.items() if k != "COMMON"})
                 if not rendered.endswith("\n"):
                     rendered += "\n"
@@ -203,40 +297,90 @@ def build_skills(
     return built_dirs
 
 
+def strip_plain_comment(value: str) -> str:
+    """A hash starts a YAML comment only at the start or after separation space."""
+    return re.sub(r"(?:^|[ \t])#.*", "", value).rstrip()
+
+
+def frontmatter_scalar(key: str, value: str, continuation: list[str], lineno: int) -> str:
+    """Read a plain or quoted scalar for validation, without rewriting its YAML."""
+    lines = [value, *(part.strip() for part in continuation)]
+    for offset, first in enumerate(lines):
+        if first and not first.startswith("#"):
+            break
+    else:
+        return ""
+    if first.startswith(("'", '"')):
+        # A doubled single quote or backslash-escaped double quote can end a line.
+        raw = "\n".join(lines[offset:])
+        match = QUOTED_SCALAR_RE.match(raw)
+        if not match:
+            raise BundleError(f"unclosed frontmatter {key} quote at line {lineno + offset}")
+        tail = raw[match.end():]
+        for num, part in enumerate(tail.splitlines(), lineno + offset + match[0].count("\n")):
+            if part.strip() and not part.lstrip().startswith("#"):
+                raise BundleError(f"unexpected text after frontmatter {key} quote at line {num}")
+        return " ".join(match[0][1:-1].splitlines())
+    parts = []
+    for num, part in enumerate(lines, lineno):
+        part = strip_plain_comment(part)
+        if not part:
+            continue
+        if num > lineno and (key != "description" or ": " in part or part.startswith("- ")):
+            raise BundleError(f"invalid frontmatter {key} continuation at line {num}")
+        parts.append(part)
+    return " ".join(parts)
+
+
 def parse_frontmatter(text: str) -> dict[str, str]:
+    """Read scalar headers used by the validator, leaving other YAML fields intact on disk."""
     if not text.startswith("---\n"):
-        raise ValueError("missing opening YAML frontmatter delimiter '---'")
+        raise BundleError("missing opening YAML frontmatter delimiter '---'")
     end_idx = text.find("\n---\n", 4)
     if end_idx == -1:
-        raise ValueError("missing closing YAML frontmatter delimiter '---'")
+        raise BundleError("missing closing YAML frontmatter delimiter '---'")
     block = text[4:end_idx]
     lines = block.splitlines()
     data: dict[str, str] = {}
     i = 0
     while i < len(lines):
         line = lines[i]
+        lineno = i + 2  # Include the opening delimiter.
         if not line.strip() or line.lstrip().startswith("#"):
             i += 1
             continue
-        if line.startswith(" ") or ":" not in line:
-            raise ValueError(f"invalid frontmatter line: {line!r}")
+        if line[0].isspace() or line.startswith("- ") or ":" not in line:
+            raise BundleError(f"invalid frontmatter line {lineno}", repr(line))
         key, raw_val = line.split(":", 1)
         key = key.strip()
         val = raw_val.strip()
-        if val in (">", ">-", "|", "|-"):
-            fold = val.startswith(">")
-            block_lines: list[str] = []
-            i += 1
-            while i < len(lines) and (lines[i].startswith("  ") or not lines[i].strip()):
-                block_lines.append(lines[i][2:] if lines[i].startswith("  ") else "")
-                i += 1
-            joined = " ".join(l.strip() for l in block_lines if l.strip()) if fold else "\n".join(block_lines)
-            data[key] = joined.strip()
-            continue
-        if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-            val = val[1:-1]
-        data[key] = val
+        if not val.startswith(("'", '"')):
+            val = strip_plain_comment(val)
         i += 1
+        start = i
+        ignored = key not in ("name", "description")
+        # YAML emitters often put sequence markers at the same indent as their key.
+        allow_list = ignored and not val
+        while i < len(lines):
+            part = lines[i]
+            if part.strip() and not part.startswith(" "):
+                if not allow_list or not (part.startswith(("- ", "#")) or part == "-"):
+                    break
+            i += 1
+        if ignored:
+            # Nested metadata may have its own name or description.
+            continue
+        if key in data:
+            raise BundleError(f"duplicate frontmatter {key} at line {lineno}")
+        continuation = lines[start:i]
+        if val in (">", ">-", ">+", "|", "|-", "|+"):
+            if val.startswith(">"):
+                val = " ".join(s.strip() for s in continuation if s.strip())
+            else:
+                val = "\n".join(s.lstrip() for s in continuation).strip()
+        else:
+            val = frontmatter_scalar(key, val, continuation, lineno)
+        data[key] = val
     return data
 
 
@@ -268,39 +412,86 @@ def validate_dist(dist_dir: Path, specs: list[SkillSpec] | None = None) -> int:
                     continue
                 if defined is not None and (agent_dir.name, skill_dir.name) not in defined:
                     raise ValueError(f"{skill_dir} is left over from an earlier build; run `make clean` and build again")
-                skill_md = skill_dir / "SKILL.md"
-                if not skill_md.is_file():
-                    raise ValueError(f"missing SKILL.md in {skill_dir}")
-                text = skill_md.read_text(encoding="utf-8")
-                fm = parse_frontmatter(text)
-                if fm.get("name") != skill_dir.name:
-                    raise ValueError(f"{skill_md}: frontmatter name {fm.get('name')!r} != {skill_dir.name!r}")
-                if not fm.get("description", "").strip():
-                    raise ValueError(f"{skill_md}: frontmatter description is empty")
-                leftover = PLACEHOLDER_RE.findall(text)
-                if leftover:
-                    raise ValueError(f"{skill_md}: unexpanded placeholder(s): {', '.join(leftover)}")
-
-                resolved_root = skill_dir.resolve()
-                for raw_target in MARKDOWN_LINK_RE.findall(strip_fenced_code(text)):
-                    target = raw_target.strip().split("#", 1)[0]
-                    if not target or "://" in target or target.startswith(("mailto:", "/", "~")):
-                        continue
-                    linked = (skill_dir / target).resolve()
-                    try:
-                        linked.relative_to(resolved_root)
-                    except ValueError as err:
-                        raise ValueError(f"{skill_md}: link escapes skill directory: {raw_target}") from err
-                    if not linked.exists():
-                        raise ValueError(f"{skill_md}: broken relative link: {raw_target}")
-
-                for py_file in sorted(skill_dir.rglob("*.py")):
-                    cfile = cache_dir / f"{agent_dir.name}_{skill_dir.name}_{py_file.name}c"
-                    py_compile.compile(str(py_file), cfile=str(cfile), doraise=True)
+                validate_bundle(skill_dir, cache_dir)
                 checked += 1
     if checked == 0:
         raise ValueError(f"no built skills found under {dist_dir}")
     return checked
+
+
+def validate_bundle(skill_dir: Path, cache_dir: Path, *, private: bool = False) -> None:
+    skill_md = skill_dir / "SKILL.md"
+    if not skill_md.is_file():
+        raise BundleError("missing SKILL.md", str(skill_dir))
+    text = read_bundle_text(skill_md)
+    try:
+        fm = parse_frontmatter(text)
+    except BundleError as error:
+        raise BundleError(error.reason, str(skill_md)) from None
+    if fm.get("name") != skill_dir.name:
+        raise BundleError("frontmatter name must match the directory", f"{skill_md}: {fm.get('name')!r}")
+    if not fm.get("description", "").strip():
+        raise BundleError("frontmatter description is empty", str(skill_md))
+    leftover = PLACEHOLDER_RE.findall(text)
+    if leftover:
+        raise BundleError("unexpanded placeholder(s)", f"{skill_md}: {', '.join(leftover)}")
+
+    resolved_root = skill_dir.resolve()
+    for raw_target in MARKDOWN_LINK_RE.findall(strip_fenced_code(text)):
+        target = raw_target.strip().split("#", 1)[0]
+        if not target or "://" in target or target.lower().startswith(("mailto:", "data:", "/", "~")):
+            continue
+        try:
+            linked = (skill_dir / target).resolve()
+            if not linked.is_relative_to(resolved_root):
+                raise BundleError("link escapes skill directory", f"{skill_md}: {raw_target}")
+            if not linked.exists():
+                raise BundleError("broken relative link", f"{skill_md}: {raw_target}")
+        except (OSError, RuntimeError):
+            # Filesystem errors can include the full Markdown target.
+            raise BundleError("cannot check relative link", str(skill_md)) from None
+
+    for py_file in sorted(skill_dir.rglob("*.py")):
+        cfile = cache_dir / f"{skill_dir.parent.name}_{skill_dir.name}_{py_file.name}c"
+        # Even successful compilation can print a source line with a warning.
+        with warnings.catch_warnings():
+            if private:
+                warnings.simplefilter("ignore")
+            try:
+                py_compile.compile(str(py_file), cfile=str(cfile), doraise=True)
+            except py_compile.PyCompileError as error:
+                line = getattr(error.exc_value, "lineno", None)
+                detail = f"{py_file}:{line}" if line else str(py_file)
+                raise BundleError("Python compilation failed", detail) from None
+
+
+def build_checked(specs: list[SkillSpec], built: Path, agents: list[str] | None) -> int:
+    """Validate each rendered bundle once, without exposing private parser diagnostics."""
+    count = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        for spec in specs:
+            for agent in spec.targets:
+                if agents is not None and agent not in agents:
+                    continue
+                try:
+                    directory, = render_skills([spec], built, [agent])
+                    validate_bundle(directory, Path(tmp), private=spec.source is not None)
+                    count += 1
+                except ValueError as error:
+                    if not spec.source:
+                        # The build directory disappears when installation exits.
+                        if isinstance(error, BundleError) and error.detail.startswith(f"{built}{os.sep}"):
+                            bundle_file = error.detail.removeprefix(f"{built}{os.sep}")
+                            raise BundleError(error.reason, f"skills/{spec.name} (rendered {bundle_file})") from None
+                        raise
+                    label = f"{spec.source_id}/{spec.name}"
+                    if spec.kind == "per-agent":
+                        label += f" ({agent})"
+                    reason = error.reason if isinstance(error, BundleError) else "invalid skill bundle"
+                    raise ValueError(f"{label}: {reason}") from None
+    if not count:
+        raise ValueError("no selected skill supports these agents")
+    return count
 
 
 # ---- Installing (see install_common.py for how a plan is checked and applied) -----------
@@ -322,7 +513,7 @@ def choose_agents(home_dir: Path, requested: list[str] | None) -> tuple[list[str
 
 
 def plan_profile_links(
-    home_dir: Path, agent: str, name: str, rel: Path, dest: Path, force: bool
+    home_dir: Path, agent: str, name: str, rel: Path, dest: Path, force: bool, *, external: bool = False
 ) -> list[Item]:
     """Each agy profile sees the shared file or folder `dest` through a symlink at <profile>/.gemini/<rel>."""
     if agent != "agy":
@@ -339,13 +530,16 @@ def plan_profile_links(
             # The whole folder is shared already: `link` is `dest` itself and must not be replaced.
             item.status, item.reason = UNCHANGED, f"shares {dest.parent}"
             continue
-        if link.is_symlink():
-            if (target := link_target(link)) == location(dest):
-                item.status = UNCHANGED
+        if link.is_symlink() and link_target(link) == location(dest):
+            item.status = UNCHANGED
+        elif os.path.lexists(link):
+            if external:
+                item.status = CONFLICT
+                item.reason = f"expected a profile link to {dest}. Inspect and move the existing entry before retrying"
             else:
-                item.blocked_by(f"links to {target}, not to {dest}", force)
-        elif link.exists():
-            item.blocked_by(f"exists and is not a link to {dest}", force)
+                why = (f"links to {link_target(link)}, not to {dest}" if link.is_symlink()
+                       else f"exists and is not a link to {dest}")
+                item.blocked_by(why, force)
 
         def apply(item: Item = item) -> None:
             replace_path(item, lambda new: new.symlink_to(dest))
@@ -358,16 +552,29 @@ def skill_content(folder: Path) -> dict[str, tuple]:
     return {rel: entry for rel, entry in tree_entries(folder).items() if rel != MANAGED_MARKER}
 
 
-def write_record(folder: Path, name: str) -> None:
+def write_record(folder: Path, name: str, source: Source | None = None) -> None:
     """Note in the marker file what is installed, so that the next install can tell what the user changed."""
     record = {"skill": name, "content": skill_content(folder)}
+    if source:
+        record.update(version=1, source=source.owner())
     (folder / MANAGED_MARKER).write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def marker(folder: Path) -> dict:
+    path = folder / MANAGED_MARKER
+    if not path.is_file() or path.is_symlink():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except ValueError:
+        return {}
 
 
 def read_record(folder: Path) -> dict[str, tuple] | None:
     """Return what was installed, or None if the marker does not say (earlier versions wrote only the name)."""
     try:
-        content = json.loads((folder / MANAGED_MARKER).read_text(encoding="utf-8"))["content"]
+        content = marker(folder)["content"]
         return {rel: tuple(entry) for rel, entry in content.items()}
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -380,27 +587,110 @@ def own_changes(folder: Path, wanted: dict[str, tuple]) -> tuple[bool, list[str]
     return recorded is not None, changed
 
 
-def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path | None, dist_dir: Path, force: bool) -> Item:
-    """Compare one finished skill folder with its destination.
+def check_owner(item: Item, source: Source | None, adopt: bool, snapshot_agent: str) -> bool:
+    """Set non-overridable ownership conflicts. Return True for a matching legacy installation."""
+    dest = item.path
+    if not dest.is_dir() or not (dest / MANAGED_MARKER).is_file():
+        if source and os.path.lexists(dest):
+            item.status, item.reason = CONFLICT, "existing destination has no managed source record"
+        return False
+    record = marker(dest)
+    if "source" in record:
+        if (not source or record["source"] != source.owner() or record.get("version") != 1
+                or record.get("skill") != item.name):
+            item.status, item.reason = CONFLICT, "installed by another source or root"
+        return False
+    if not source:
+        return False
+    matches = (adopt and record.get("skill") == item.name and read_record(dest) == item.content
+               and skill_content(dest) == item.content)
+    if matches and dest.is_symlink():
+        digest = bundle_digest(item.content)
+        expected = linked_root(source.root / "dist") / digest / snapshot_agent / item.name
+        matches = link_target(dest) == expected and expected.resolve() == expected
+    if not matches:
+        item.status, item.reason = CONFLICT, "use --adopt only for an identical legacy install from this root"
+    return matches
 
-    With `link_root`, the destination becomes a symlink to a snapshot below it. The snapshot's path
-    contains a hash of its content, so building or installing never changes a folder in use.
-    """
+
+def bundle_digest(content: object) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def plan_skill(spec: SkillSpec, agent: str, staged: Path, dest: Path, home: Path, dist_dir: Path,
+               mode: str, force: bool, adopt: bool, agents: list[str]) -> Item:
+    """Compare one finished folder with its destination. Links point to content-addressed snapshots."""
+    name, source = spec.name, spec.source
     wanted = skill_content(staged)
     item = Item(agent, name, "skill", dest, content=wanted)
+    link_root = home / STATE / source.id / "linked" if source else linked_root(dist_dir)
     snapshot: Path | None = None
-    if link_root:
-        digest = hashlib.sha256(json.dumps(wanted, sort_keys=True).encode("utf-8")).hexdigest()
-        snapshot = link_root / digest[:16] / agent / name
+    target = link_target(dest) if dest.is_symlink() else None
+    snapshot_agent = agent
+    if target and target.parent.name != agent:
+        # A shared skills directory has just one link. Reuse its agent only for
+        # the same destination. check_items still rejects differing outputs.
+        other = target.parent.name
+        # A shared skill can still point to an agent removed from the target list.
+        # For per-agent templates both outputs must be present in this plan.
+        if (other in AGENT_INSTALL_REL and (spec.kind == "shared" or (other in spec.targets and other in agents))
+                and location(home / AGENT_INSTALL_REL[other] / name) == location(dest)):
+            snapshot_agent = other
+    if mode == "symlink":
+        identity = [source.owner(), wanted] if source else wanted
+        snapshot = link_root / bundle_digest(identity) / snapshot_agent / name
+        if source and snapshot.resolve() != snapshot:
+            item.status, item.reason = CONFLICT, f"snapshot path contains a symbolic link: {snapshot}"
+            return item
+        if source and snapshot.exists() and marker(snapshot) != marker(staged):
+            item.status, item.reason = CONFLICT, f"unexpected source record at {snapshot}"
+            return item
         item.seen[snapshot] = describe(snapshot)
 
-    if dest.is_symlink():
-        target = link_target(dest)
+    # A missing snapshot has no marker. Only the exact destination derived from the
+    # registered root, source ID, content, agent and name can be rebuilt in place.
+    restore = bool(source and snapshot and target == snapshot and item.seen[snapshot] == ("nothing",))
+    source_snapshot = bool(source and target and target.parent.parent.parent == link_root
+                           and target.name == name and target.parent.name in AGENT_INSTALL_REL)
+    if source_snapshot and target.parent.name != snapshot_agent:
+        other = target.parent.name
+        item.status = CONFLICT
+        item.reason = f"link points to a snapshot for {other}. "
+        if location(home / AGENT_INSTALL_REL[other] / name) != location(dest):
+            item.reason += "Inspect the snapshot, move this link outside the skills directories and preview again"
+        elif other not in spec.targets:
+            item.reason += (f"{other} is not an eligible target. Separate the skills directories "
+                            "or restore eligibility if both agents should receive this skill")
+        else:
+            item.reason += "Include both agents to compare their outputs or separate their skills directories"
+        return item
+    if source and target and not restore and not dest.exists():
+        item.status = CONFLICT
+        if source_snapshot:
+            item.reason = ("missing snapshot does not match this build. Restore the original source revision "
+                           "and symlink mode, or inspect and move the dangling link before retrying")
+        else:
+            item.reason = f"broken link to {target}. Inspect and move the link before retrying"
+        return item
+    adopting = False if restore else check_owner(item, source, adopt, snapshot_agent)
+    if item.status == CONFLICT:
+        return item
+
+    if target:
         bundles = target.parent.parent  # <dist>, as earlier versions linked, or <dist>-linked/<hash>
-        ours = target.parts[-2:] == (agent, name) and (
+        ours = target.parts[-2:] == (snapshot_agent, name) and (
             bundles == location(dist_dir) or bundles.parent == location(linked_root(dist_dir))
         )
-        if snapshot and target == location(snapshot) and snapshot.is_dir():
+        if source:
+            ours = adopting or (source_snapshot and target.resolve() == target)
+            if not ours:
+                item.status, item.reason = CONFLICT, "link points outside this source's snapshots"
+                return item
+            if target != snapshot:
+                item.seen[target] = describe(target)
+        if restore:
+            item.status, item.reason = UPDATE, "restore missing snapshot for this build"
+        elif snapshot and target == location(snapshot) and snapshot.is_dir():
             item.status = UNCHANGED
         elif ours:
             item.status, item.reason = UPDATE, "" if snapshot else "replaces a link by a copy"
@@ -418,7 +708,7 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
             item.blocked_by(f"holds changes of yours: {name_some(changed)}", force)
         elif snapshot:
             item.status, item.reason = UPDATE, "replaces a copy by a link"
-        elif skill_content(dest) == wanted and read_record(dest) == wanted:
+        elif not adopting and skill_content(dest) == wanted and read_record(dest) == wanted:
             item.status = UNCHANGED
         else:
             item.status = UPDATE
@@ -427,20 +717,35 @@ def plan_skill(agent: str, name: str, staged: Path, dest: Path, link_root: Path 
     elif dest.exists():
         item.blocked_by("exists and was not installed by agent-skills", force)
 
+    if adopting:
+        item.status, item.reason = UPDATE, f"registers the existing installation under {source.id}"
     if snapshot and (problem := unusable_parent(snapshot)):
         item.status, item.reason = CONFLICT, problem
-    elif snapshot and os.path.lexists(snapshot) and not (is_folder(snapshot) and skill_content(snapshot) == wanted):
+    elif snapshot and not restore and os.path.lexists(snapshot) and not (is_folder(snapshot) and skill_content(snapshot) == wanted):
         item.blocked_by(f"the linked copy {snapshot} was changed by hand", force, snapshot)
 
     def copy(new: Path) -> None:
         shutil.copytree(staged, new, symlinks=True)
+        if source:
+            new.chmod(0o700)
 
     def apply() -> None:
         if not snapshot:
             replace_path(item, copy)
             return
+        if source:
+            if snapshot.resolve() != snapshot:
+                raise OSError("snapshot location changed during installation")
+            (home / STATE).mkdir(mode=0o700, parents=True, exist_ok=True)
+            link_root.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            link_root.mkdir(mode=0o700, exist_ok=True)
         if not is_folder(snapshot) or skill_content(snapshot) != wanted:
             replace_path(item, copy, path=snapshot)
+        if restore:
+            check_unchanged(dest, item.seen[dest])
+            return
+        if source and target and target != snapshot:
+            check_unchanged(target, item.seen[target])
         replace_path(item, lambda new: new.symlink_to(snapshot))
 
     item.apply = apply
@@ -457,23 +762,32 @@ def install_skills(
     dist_dir: Path,
     home_dir: Path,
     overlay_dir: Path,
-    mode: str = "copy",
+    mode: str | None = None,
     skill_filter: list[str] | None = None,
     agent_filter: list[str] | None = None,
     force: bool = False,
     dry_run: bool = False,
     no_build: bool = False,
     as_json: bool = False,
+    source_id: str | None = None,
+    all_sources: bool = False,
+    adopt: bool = False,
 ) -> int:
     """Install skills for the given agents, or for those that this home already has a folder for."""
-    specs = select_skills(discover_skills(repo_root), skill_filter)
+    available, inputs = catalog(repo_root, home_dir, source_id, all_sources)
+    specs = select_skills(available, skill_filter)
     agents, not_found = choose_agents(home_dir, agent_filter)
     notes: dict[str, str] = {}
+    if all_sources and not inputs:
+        notes["sources"] = no_sources_note(home_dir)
     if not_found:
         notes["agents_not_found"] = f"No folder for {', '.join(not_found)} in {home_dir}; name them with --agents to set them up."
     unavailable: dict[str, list[str]] = {}
     for spec in specs:
         missing = [a for a in agents if a not in spec.targets]
+        if spec.source and missing and agent_filter and (
+                skill_filter or (source_id and not set(agents) <= set(spec.source.agents))):
+            raise ValueError(f"{spec.source_id}/{spec.name} does not allow {', '.join(missing)}")
         if len(missing) == len(agents) and skill_filter is not None:
             raise ValueError(f"{spec.name} is not available for {', '.join(missing)} (only for {', '.join(spec.targets)})")
         for agent in missing:
@@ -486,11 +800,11 @@ def install_skills(
         stage = Path(tmp) / "stage"
         built = dist_dir if no_build else Path(tmp) / "build"
         if not no_build:
-            build_skills(repo_root, built, skill_filter=[s.name for s in specs], agent_filter=agents)
-            validate_dist(built)
+            build_checked(specs, built, agents)
 
         items: list[Item] = []
         for spec in specs:
+            effective_mode = mode or (spec.source.mode if spec.source else "copy")
             for agent in (a for a in spec.targets if a in agents):
                 src = built / agent / spec.name
                 if not src.is_dir():
@@ -501,7 +815,7 @@ def install_skills(
                     raise ValueError(f"{src / links[0]} is not a regular file, which no build produces; run `make build`")
                 host_md = overlay_dir / spec.host_overlay / "host.md" if spec.host_overlay else None
                 if host_md and host_md.is_file():
-                    if mode == "copy":
+                    if effective_mode == "copy":
                         link = staged / "references" / "host.md"
                         link.parent.mkdir(exist_ok=True)
                         link.unlink(missing_ok=True)
@@ -509,12 +823,21 @@ def install_skills(
                         notes[f"overlay_{spec.name}"] = f"references/host.md of {spec.name} links to {host_md}."
                     else:
                         notes[f"overlay_{spec.name}"] = f"Symlink mode does not link references/host.md; the overlay is {host_md}."
-                write_record(staged, spec.name)
+                write_record(staged, spec.name, spec.source)
 
                 dest = home_dir / AGENT_INSTALL_REL[agent] / spec.name
-                link_root = linked_root(dist_dir) if mode == "symlink" else None
-                items.append(plan_skill(agent, spec.name, staged, dest, link_root, dist_dir, force))
-                items += plan_profile_links(home_dir, agent, spec.name, Path("config/skills") / spec.name, dest, force)
+                skill = plan_skill(spec, agent, staged, dest, home_dir, dist_dir, effective_mode, force, adopt, agents)
+                profiles = plan_profile_links(home_dir, agent, spec.name, Path("config/skills") / spec.name,
+                                              dest, force, external=spec.source is not None)
+                for item in [skill, *profiles]:
+                    if source_id or all_sources:
+                        item.source = spec.source_id
+                    items.append(item)
+        if (all_sources or source_id) and registered_sources(repo_root, home_dir) != [source for source, _ in inputs]:
+            raise OSError("registered sources changed while planning")
+        for source, before in inputs:
+            if check_tree(source) != before:
+                raise OSError(f"{source.id}: source changed while planning")
         return finish_plan(items, home_dir=home_dir, dry_run=dry_run, as_json=as_json, notes=notes)
 
 
@@ -652,10 +975,12 @@ def install_rules(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo-root", type=Path, default=repo_root_default())
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--repo-root", type=Path)
+    group.add_argument("--source", help="ID in the local sources.json registry")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("list", help="List declared skills")
+    p_list = sub.add_parser("list", help="List declared skills")
 
     p_build = sub.add_parser("build", help="Build rendered per-agent skill bundles")
     p_build.add_argument("--dist", type=Path)
@@ -666,21 +991,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--dist", type=Path)
 
     exit_help = "Exit status: 0 installed or installable, 1 a conflict or a failed write, 2 invalid arguments."
-    force_help = f"Replace what would be a conflict, after copying it to ~/{BACKUPS_REL}"
+    force_help = f"Replace conflicts after backing them up in ~/{BACKUPS_REL}"
     overlay_help = "Your own settings (default: .config/agent-skills in the home)"
     agents_help = "Comma-separated target agents (default: those with a configuration folder in the home)"
     p_inst = sub.add_parser("install", help="Install skills into agent directories", epilog=exit_help)
     p_inst.add_argument("--dist", type=Path)
     p_inst.add_argument("--skills", help="Comma-separated skill names (default: all)")
     p_inst.add_argument("--agents", help=agents_help)
-    p_inst.add_argument("--mode", choices=("copy", "symlink"), default="copy",
-                        help="symlink is for developing skills: it links to a snapshot in <dist>-linked/")
+    p_inst.add_argument("--mode", choices=("copy", "symlink"),
+                        help="link to a snapshot in <dist>-linked/ or in the registered source's local state")
     p_inst.add_argument("--overlay-dir", type=Path, help=overlay_help)
     p_inst.add_argument("--home", type=Path, default=Path.home())
-    p_inst.add_argument("--force", action="store_true", help=force_help)
+    p_inst.add_argument("--force", action="store_true",
+                        help=force_help + ". Registered sources still require the same owner and correct profile links")
     p_inst.add_argument("--dry-run", action="store_true", help="Show what would happen and change nothing")
     p_inst.add_argument("--no-build", action="store_true", help="Install what `build` left in dist/")
     p_inst.add_argument("--json", dest="as_json", action="store_true", help="Report as JSON")
+    p_inst.add_argument("--adopt", action="store_true", help="Claim matching legacy copies or snapshots")
+    for command in (p_list, p_val, p_inst):
+        command.add_argument("--all-sources", action="store_true", help="Include all registered local sources")
+        if command != p_inst:
+            command.add_argument("--home", type=Path, default=Path.home())
 
     p_rb = sub.add_parser("build-rules", help="Render host-wide rules files into dist/rules/")
     p_rb.add_argument("--dist", type=Path)
@@ -700,16 +1031,30 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    repo_root = args.repo_root.resolve()
+    repo_root = (args.repo_root or repo_root_default()).resolve()
     dist_dir = (getattr(args, "dist", None) or (repo_root / "dist")).resolve()
-    settings_home = getattr(args, "home", None) or Path.home()
+    settings_home = (getattr(args, "home", None) or Path.home()).resolve()
     overlay_dir = (getattr(args, "overlay_dir", None) or settings_home / ".config" / "agent-skills").expanduser().resolve()
 
     try:
+        all_sources = getattr(args, "all_sources", False)
+        registered = args.source is not None or all_sources
+        if all_sources and (args.repo_root or args.source is not None):
+            raise ValueError("--all-sources cannot be combined with --repo-root or --source")
+        if registered and (args.command not in ("list", "validate", "install") or args.source == ""
+                           or getattr(args, "dist", None) or getattr(args, "no_build", False)):
+            raise ValueError("registered sources require list, validate or install without --dist or --no-build")
+        if getattr(args, "adopt", False) and not registered:
+            raise ValueError("--adopt needs --source or --all-sources")
+        if args.command == "list" or (args.command == "validate" and registered):
+            specs, inputs = catalog(repo_root, settings_home, args.source, all_sources)
+            if all_sources and not inputs:
+                print(no_sources_note(settings_home), file=sys.stderr)
         if args.command == "list":
-            for spec in discover_skills(repo_root):
+            for spec in specs:
                 overlay = f" overlay={spec.host_overlay}" if spec.host_overlay else ""
-                print(f"{spec.name}\t{spec.kind}\t{','.join(spec.targets)}{overlay}")
+                prefix = f"{spec.source_id}\t" if registered else ""
+                print(f"{prefix}{spec.name}\t{spec.kind}\t{','.join(spec.targets)}{overlay}")
             return 0
 
         if args.command == "build":
@@ -721,7 +1066,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "validate":
-            count = validate_dist(dist_dir, discover_skills(repo_root))
+            if registered:
+                with tempfile.TemporaryDirectory(prefix="agent-skills-") as tmp:
+                    count = build_checked(specs, Path(tmp), None)
+            else:
+                count = validate_dist(dist_dir, discover_skills(repo_root))
             print(f"VALIDATED {count} built skill bundle(s)")
             return 0
 
@@ -740,6 +1089,9 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
                 no_build=args.no_build,
                 as_json=args.as_json,
+                source_id=args.source,
+                all_sources=all_sources,
+                adopt=args.adopt,
             )
 
         if args.command == "build-rules":

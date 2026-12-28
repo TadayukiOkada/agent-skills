@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Register local skill folders in `~/.config/agent-skills/sources.json`. Use `make list`, `make plan`
+  and `make install-all` to work with the combined set. The existing build and install commands
+  keep their original scope. See [Local sources](docs/local-sources.md) for migration from
+  `--repo-root` and direct loading by an agent.
+- Restore missing local snapshots when the source and build still match. Combined commands
+  report an empty registry and identify invalid skills. Standalone skills may use nested
+  metadata, unindented lists and wrapped descriptions.
+- Keep private code and link text out of validation diagnostics. Reuse snapshot links for
+  built-in and registered shared skills when agents use the same skills directory, including
+  after narrowing the target list.
+- Validation now rejects unterminated quoted frontmatter values and unexpected text
+  after the closing quote. Escape embedded quotes or use a block description. A comment
+  alone leaves the description empty. Validation errors identify the affected bundle,
+  and invalid Python files produce a normal CLI error, including in installation JSON.
+
 ## 0.2.0 (2026-12-27)
 
 The first public version. It contains hub 0.1.1, which has its own version number. If you installed from an earlier checkout, note what changed:

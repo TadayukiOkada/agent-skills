@@ -37,6 +37,7 @@ class Item:
     apply: Callable[[], None] | None = None
     content: object = None  # what `path` will hold, to compare items that turn out to be the same place
     save: list[Path] = field(default_factory=list)  # copied to the backup folder before anything is written
+    source: str | None = None
     seen: dict[Path, tuple] = field(default_factory=dict, init=False)  # what the decision was based on
 
     def __post_init__(self) -> None:
@@ -258,7 +259,8 @@ def finish_plan(
             "backup": str(backup_dir) if backup_dir else None,
             "counts": {s: counts[s] for s in (NEW, UPDATE, UNCHANGED, CONFLICT)},
             "items": [
-                {"agent": i.agent, "name": i.name, "kind": i.kind, "status": i.status, "path": str(i.path), "reason": i.reason}
+                {"agent": i.agent, "name": i.name, "kind": i.kind, "status": i.status, "path": str(i.path),
+                 "reason": i.reason, **({"source": i.source} if i.source else {})}
                 for i in items
             ],
             "notes": notes,
@@ -270,6 +272,8 @@ def finish_plan(
 
     for i in items:
         label = i.name if i.kind != "profile-link" else f"{i.name} (profile)"
+        if i.source:
+            label = f"{i.source}/{label}"
         print(f"{i.status:<10} {i.agent:<7} {label:<28} {i.path}")
         if i.reason:
             print(f"{'':<11}{i.reason}")

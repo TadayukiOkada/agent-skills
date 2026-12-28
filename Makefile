@@ -2,13 +2,15 @@ PYTHON ?= python3
 # Empty means: every skill, for the agents that have a configuration folder in your home.
 AGENTS ?=
 SKILLS ?=
-MODE ?= copy
+MODE ?=
+ADOPT ?= 0
 FORCE ?= 0
 agents_arg = $(if $(AGENTS),--agents $(AGENTS))
-install_args = $(agents_arg) $(if $(SKILLS),--skills $(SKILLS)) --mode $(MODE) $(if $(filter 1,$(FORCE)),--force)
+install_args = $(agents_arg) $(if $(SKILLS),--skills $(SKILLS)) $(if $(MODE),--mode $(MODE)) $(if $(filter 1,$(FORCE)),--force)
+sources_args = --all-sources $(install_args) $(if $(filter 1,$(ADOPT)),--adopt)
 rules_args = $(agents_arg) $(if $(filter 1,$(FORCE)),--force)
 
-.PHONY: build check smoke-public demo install-dry-run install build-rules install-rules-dry-run install-rules clean
+.PHONY: build check smoke-public demo install-dry-run install list plan install-all build-rules install-rules-dry-run install-rules clean
 
 build:
 	$(PYTHON) tools/skills_cli.py build
@@ -31,6 +33,15 @@ install-dry-run:
 
 install:
 	$(PYTHON) tools/skills_cli.py install $(install_args)
+
+list:
+	$(PYTHON) tools/skills_cli.py list --all-sources
+
+plan:
+	$(PYTHON) tools/skills_cli.py install $(sources_args) --dry-run
+
+install-all:
+	$(PYTHON) tools/skills_cli.py install $(sources_args)
 
 build-rules:
 	$(PYTHON) tools/skills_cli.py build-rules $(agents_arg)
