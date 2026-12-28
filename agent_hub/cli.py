@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 from pathlib import Path
 import sys
+import tempfile
 import traceback
 from typing import Any
 
@@ -16,6 +18,7 @@ from .coord import (
     artifact_get,
     artifact_list,
     artifact_put,
+    lease_holder,
     lock_acquire,
     lock_check,
     lock_list,
@@ -37,7 +40,7 @@ from .coord import (
 )
 from .db import db_path_for, init_database
 from .drift import drift_report, drift_scan
-from .errors import EXIT_INTERNAL, EXIT_OK, EXIT_VALIDATION, HubError, validation_error
+from .errors import EXIT_INTERNAL, EXIT_OK, EXIT_VALIDATION, HubError, fencing_error, validation_error
 from .knowledge import (
     knowledge_add,
     knowledge_conflict,
@@ -59,14 +62,20 @@ from .maintenance import (
     maybe_auto_backup,
 )
 from .models import DEFAULT_LEASE_TTL_S, now_ms
-from .security import ensure_private_dir, frame_untrusted_text, resolve_state_dir, verify_private_file
+from .security import (
+    ensure_private_dir,
+    frame_untrusted_text,
+    read_checked_text,
+    resolve_state_dir,
+    verify_private_file,
+)
 
 
 def _load_json_arg(raw_json: str | None, file_path: str | None, *, label: str) -> Any:
     if raw_json and file_path:
         raise validation_error(f"specify only one of --{label}-json or --{label}-file")
     if file_path:
-        text = Path(file_path).read_text(encoding="utf-8")
+        text = read_checked_text(file_path, option=f"--{label}-file")
         try:
             return json.loads(text)
         except json.JSONDecodeError as exc:
@@ -83,7 +92,7 @@ def _read_text_arg(raw_text: str | None, file_path: str | None, *, label: str, r
     if raw_text is not None and file_path:
         raise validation_error(f"specify only one of --{label} or --{label}-file")
     if file_path:
-        return Path(file_path).read_text(encoding="utf-8")
+        return read_checked_text(file_path, option=f"--{label}-file")
     if raw_text is not None:
         return raw_text
     if required:
@@ -101,11 +110,14 @@ def _parse_scope_flags(items: list[str] | None) -> list[dict[str, Any]]:
             host = "local"
         elif len(parts) == 3 and parts[0] in ("path", "worktree", "host", "resource"):
             stype, host, skey = parts
-        elif len(parts) == 3 and parts[0] == "branch":
+        elif len(parts) == 3 and parts[0] == "branch" and (parts[2].startswith(":") or "/" in parts[1]):
             # branch:<repo_path>::<branch>
             stype = "branch"
             host = "local"
             skey = f"{parts[1]}:{parts[2]}"
+        elif len(parts) == 3 and parts[0] == "branch":
+            # branch:<host>:<repo_path>::<branch>
+            stype, host, skey = parts
         else:
             raise validation_error(f"invalid --scope format (use type:key or type:host:key): {raw!r}")
         scopes.append({"scope_type": stype, "host_id": host, "scope_key": skey})
@@ -116,37 +128,80 @@ def _token_cache_path(state_dir: Path) -> Path:
     return state_dir / "tokens.json"
 
 
-def _save_cached_token(state_dir: Path, entity_id: str, token: str) -> None:
-    """Cache raw lease token locally in a 0600 file so context compaction does not lose it."""
-    ensure_private_dir(state_dir)
-    path = _token_cache_path(state_dir)
-    verify_private_file(path)
-    data: dict[str, str] = {}
-    if path.is_file():
-        try:
-            loaded = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data = {str(k): str(v) for k, v in loaded.items()}
-        except (OSError, ValueError):
-            data = {}
-    data[entity_id] = token
-    tmp = state_dir / ".tokens.tmp"
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
-
-
-def _lookup_cached_token(state_dir: Path, entity_id: str) -> str | None:
-    path = _token_cache_path(state_dir)
+def _read_token_cache(path: Path) -> dict[str, str]:
     if not path.is_file():
-        return None
+        return {}
     verify_private_file(path)
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-        val = loaded.get(entity_id) if isinstance(loaded, dict) else None
-        return str(val) if val else None
     except (OSError, ValueError):
-        return None
+        return {}
+    return {str(k): str(v) for k, v in loaded.items()} if isinstance(loaded, dict) else {}
+
+
+def _save_cached_token(state_dir: Path, entity_id: str, token: str) -> list[str]:
+    """Cache a raw lease token in a 0600 file so context compaction does not lose it.
+
+    The lease is already committed when this runs, so a cache problem is returned as a warning:
+    raising would hide the only copy of the token from the caller that now holds the lease.
+    """
+    path = _token_cache_path(state_dir)
+    tmp_name: str | None = None
+    try:
+        ensure_private_dir(state_dir)
+        lock_fd = os.open(state_dir / ".tokens.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            verify_private_file(path)
+            data = _read_token_cache(path)
+            data[entity_id] = token
+            tmp_fd, tmp_name = tempfile.mkstemp(prefix=".tokens-", dir=state_dir)
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+            os.replace(tmp_name, path)
+            tmp_name = None
+        finally:
+            os.close(lock_fd)
+    except (OSError, HubError) as exc:
+        if tmp_name:
+            Path(tmp_name).unlink(missing_ok=True)
+        return [f"lease token for {entity_id} was not cached ({exc}); keep lease_token and pass it with --token"]
+    return []
+
+
+def _lease_token(
+    state_dir: Path, given: str | None, *, entity: str, entity_id: str, agent: str, session: str | None
+) -> str:
+    """Return the given token, or the cached one if the caller is the recorded holder.
+
+    Without this check any session could end another one's lease by naming its ID. It prevents
+    mix-ups between cooperating sessions; it is no defense against the same OS user, who can
+    read the cache.
+    """
+    if given:
+        return given
+    holder = lease_holder(state_dir, entity=entity, entity_id=entity_id)
+    if holder is None:
+        return ""  # Unknown, not held or expired: the operation reports that itself.
+    owner = holder["owner_agent"]
+    if agent != owner or (session is not None and session != holder["owner_session"]):
+        advice = "ask the holder or wait until it expires"
+        if holder["status"] == "in_review" and agent != owner:
+            advice = "to review it, pass --role reviewer"
+        raise fencing_error(
+            "E_NOT_OWNER", f"{entity} {entity_id} is held by another session ({owner}); {advice}", owner_agent=owner
+        )
+    if holder["coupled_task_id"]:
+        raise fencing_error(
+            "E_INVALID_TRANSITION",
+            f"lock {entity_id} belongs to task {holder['coupled_task_id']}; use `task renew` or `task release`",
+        )
+    if session is None:
+        raise validation_error(f"pass --token, or the --session that holds {entity} {entity_id}")
+    cached = _read_token_cache(_token_cache_path(state_dir)).get(entity_id)
+    if not cached:
+        raise validation_error("--token is required (not found in local token cache)")
+    return cached
 
 
 def _emit(
@@ -308,12 +363,14 @@ def build_parser() -> argparse.ArgumentParser:
     lrn = lsub.add_parser("renew")
     lrn.add_argument("lock_id")
     lrn.add_argument("--agent", required=True)
+    lrn.add_argument("--session")
     lrn.add_argument("--token")
     lrn.add_argument("--ttl", type=int, default=DEFAULT_LEASE_TTL_S)
 
     lrl = lsub.add_parser("release")
     lrl.add_argument("lock_id")
     lrl.add_argument("--agent", required=True)
+    lrl.add_argument("--session")
     lrl.add_argument("--token")
 
     ll = lsub.add_parser("list")
@@ -539,17 +596,20 @@ def _dispatch(args: argparse.Namespace, state_dir: Path) -> tuple[Any, list[str]
                 scopes=_parse_scope_flags(args.scope),
                 reclaim_expired=args.reclaim_expired,
             )
-            _save_cached_token(state_dir, args.task_id, res["lease_token"])
-            return res, w
+            return res, [*w, *_save_cached_token(state_dir, args.task_id, res["lease_token"])]
         if op == "renew":
-            tok = args.token or _lookup_cached_token(state_dir, args.task_id)
-            if not tok:
-                raise validation_error("--token is required (not found in local token cache)")
+            tok = _lease_token(
+                state_dir, args.token, entity="task", entity_id=args.task_id, agent=args.agent, session=args.session
+            )
             return task_renew(
                 state_dir, task_id=args.task_id, lease_token=tok, agent=args.agent, session=args.session, ttl_s=args.ttl
             ), warnings
         if op == "transition":
-            tok = args.token or (_lookup_cached_token(state_dir, args.task_id) if args.role == "owner" else None)
+            tok = args.token
+            if args.role == "owner":
+                tok = _lease_token(
+                    state_dir, tok, entity="task", entity_id=args.task_id, agent=args.actor, session=args.session
+                )
             return task_transition(
                 state_dir,
                 task_id=args.task_id,
@@ -563,14 +623,14 @@ def _dispatch(args: argparse.Namespace, state_dir: Path) -> tuple[Any, list[str]
                 artifact_id=args.artifact_id,
             ), warnings
         if op == "release":
-            tok = args.token or _lookup_cached_token(state_dir, args.task_id)
-            if not tok:
-                raise validation_error("--token is required")
+            tok = _lease_token(
+                state_dir, args.token, entity="task", entity_id=args.task_id, agent=args.actor, session=args.session
+            )
             return task_release(state_dir, task_id=args.task_id, lease_token=tok, actor=args.actor, session=args.session), warnings
         if op == "handoff":
-            tok = args.token or _lookup_cached_token(state_dir, args.task_id)
-            if not tok:
-                raise validation_error("--token is required")
+            tok = _lease_token(
+                state_dir, args.token, entity="task", entity_id=args.task_id, agent=args.from_agent, session=args.session
+            )
             payload = _load_json_arg(args.payload_json, args.payload_file, label="payload")
             return task_handoff(
                 state_dir,
@@ -600,17 +660,16 @@ def _dispatch(args: argparse.Namespace, state_dir: Path) -> tuple[Any, list[str]
                 ttl_s=args.ttl,
                 task_id=args.task_id,
             )
-            _save_cached_token(state_dir, res["lock_id"], res["lease_token"])
-            return res, warnings
+            return res, _save_cached_token(state_dir, res["lock_id"], res["lease_token"])
         if op == "renew":
-            tok = args.token or _lookup_cached_token(state_dir, args.lock_id)
-            if not tok:
-                raise validation_error("--token is required")
+            tok = _lease_token(
+                state_dir, args.token, entity="lock", entity_id=args.lock_id, agent=args.agent, session=args.session
+            )
             return lock_renew(state_dir, lock_id=args.lock_id, lease_token=tok, agent=args.agent, ttl_s=args.ttl), warnings
         if op == "release":
-            tok = args.token or _lookup_cached_token(state_dir, args.lock_id)
-            if not tok:
-                raise validation_error("--token is required")
+            tok = _lease_token(
+                state_dir, args.token, entity="lock", entity_id=args.lock_id, agent=args.agent, session=args.session
+            )
             return lock_release(state_dir, lock_id=args.lock_id, lease_token=tok, agent=args.agent), warnings
         if op == "list":
             return lock_list(state_dir, include_expired=args.include_expired), warnings

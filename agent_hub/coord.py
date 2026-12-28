@@ -33,12 +33,14 @@ from .models import (
     hash_token,
     new_id,
     new_lease_token,
+    now_ms,
     validate_msg_payload,
 )
 from .security import (
     canonicalize_scope,
     check_confidential_paths,
     ensure_private_dir,
+    read_checked_bytes,
     safe_git_env,
     sanitize_json_value,
     sanitize_text,
@@ -139,6 +141,8 @@ def _parse_scope_specs(
         c_type, c_host, c_key, c_top = canonicalize_scope(str(stype), str(skey), str(host_id))
         if c_host == "local" and c_type in ("path", "worktree"):
             local_ref_paths.append(c_key)
+        elif c_host == "local" and c_type == "branch":
+            local_ref_paths.append(c_key.split("::", 1)[0])
         parsed.append((c_type, c_host, c_key, c_top, purpose))
     if local_ref_paths:
         check_confidential_paths(local_ref_paths, mode="reference", purpose="agents")
@@ -181,7 +185,7 @@ def _check_scope_conflicts_in_tx(
                 raise conflict_error(
                     "E_LOCK_CONFLICT",
                     f"scope ({c_host}:{c_type}:{c_key}) conflicts with active lock {row['lock_id']} "
-                    f"held by {row['owner_agent']}",
+                    f"held by {row['owner_agent']}; ask the holder or wait until it expires",
                     conflict={
                         "lock_id": row["lock_id"],
                         "task_id": row["task_id"],
@@ -370,6 +374,32 @@ def task_show(state_dir: Path, *, task_id: str) -> dict[str, Any]:
         con.close()
 
 
+def lease_holder(state_dir: Path, *, entity: str, entity_id: str) -> dict[str, Any] | None:
+    """Describe who holds a live task lease or scope lock, or return None if nobody does."""
+    ts = now_ms()
+    con = open_connection(state_dir, readonly=True)
+    try:
+        if entity == "task":
+            row = con.execute(
+                """
+                SELECT owner_agent, owner_session, status, NULL AS coupled_task_id FROM tasks
+                WHERE task_id = ? AND lease_token_hash IS NOT NULL AND lease_expires_at_ms > ?
+                """,
+                (entity_id, ts),
+            ).fetchone()
+        else:
+            row = con.execute(
+                """
+                SELECT owner_agent, owner_session, NULL AS status, task_id AS coupled_task_id FROM scope_locks
+                WHERE lock_id = ? AND released_at_ms IS NULL AND expires_at_ms > ?
+                """,
+                (entity_id, ts),
+            ).fetchone()
+        return dict(row) if row else None
+    finally:
+        con.close()
+
+
 def task_claim(
     state_dir: Path,
     *,
@@ -409,7 +439,8 @@ def task_claim(
                 if not expired:
                     raise conflict_error(
                         "E_ALREADY_CLAIMED",
-                        f"task {task_id} is currently {status} by {row['owner_agent']} until {exp}",
+                        f"task {task_id} is currently {status} by {row['owner_agent']} until {exp}; "
+                        "ask the holder or wait until it expires",
                         owner_agent=row["owner_agent"],
                         status=status,
                         lease_expires_at_ms=exp,
@@ -660,9 +691,28 @@ def task_transition(
                 if not art:
                     raise not_found_error(f"artifact not found: {artifact_id}")
 
-            if actor_role == "owner" and from_status in LOCK_HOLDING_STATUSES:
+            # Roles are self-declared, so a role alone never ends a live lease. The exception is a
+            # reviewer, who acts only on tasks that their holder put in review.
+            lease_live = row["lease_expires_at_ms"] is not None and row["lease_expires_at_ms"] > ts
+            needs_token = from_status in LOCK_HOLDING_STATUSES and (
+                actor_role == "owner" or (actor_role == "admin" and lease_live)
+            )
+            if needs_token:
                 if not lease_token:
-                    raise fencing_error("E_FENCING_STALE", "owner transition requires lease_token")
+                    if actor_role == "admin":
+                        raise fencing_error(
+                            "E_FENCING_STALE",
+                            f"task {task_id} has a live lease held by {row['owner_agent']}; role 'admin' can "
+                            "transition it without the lease token only after the lease expires",
+                            owner_agent=row["owner_agent"],
+                            lease_expires_at_ms=row["lease_expires_at_ms"],
+                        )
+                    raise fencing_error(
+                        "E_FENCING_STALE",
+                        "owner transition requires lease_token"
+                        if lease_live
+                        else f"the lease on {task_id} has expired; claim it again with --reclaim-expired",
+                    )
                 tok_hash = hash_token(lease_token)
                 if (
                     row["lease_token_hash"] != tok_hash
@@ -1354,16 +1404,6 @@ def msg_resolve(state_dir: Path, *, msg_id: str, agent: str) -> dict[str, Any]:
 # ---- Content-Addressed Artifacts -----------------------------------------------------
 
 
-def _fd_real_path(fd: int, fallback: Path) -> str:
-    proc_link = Path(f"/proc/self/fd/{fd}")
-    if proc_link.exists():
-        try:
-            return os.readlink(proc_link)
-        except OSError:
-            pass
-    return os.path.realpath(fallback)
-
-
 def artifact_put(
     state_dir: Path,
     *,
@@ -1385,21 +1425,12 @@ def artifact_put(
     summary_clean, _ = sanitize_text(summary, field="summary", max_bytes=MAX_SUMMARY_BYTES)
     mime_clean, _ = sanitize_text(mime_type, field="mime_type", max_bytes=120)
 
-    src = Path(os.path.expanduser(file_path))
-    if not src.exists():
-        raise not_found_error(f"artifact source file not found: {file_path}")
-
-    # Open fd first and inspect the opened fd's resolved path to defeat symlink swap TOCTOU.
-    with open(src, "rb") as fh:
-        fd_path = _fd_real_path(fh.fileno(), src)
-        check_confidential_paths([fd_path], mode="content", purpose="agents")
-        raw = fh.read(MAX_ARTIFACT_BYTES + 1)
-
-    if len(raw) > MAX_ARTIFACT_BYTES:
-        raise validation_error(
-            f"artifact exceeds {MAX_ARTIFACT_BYTES} bytes; register large logs via `site tmp-ledger` instead",
-            max_bytes=MAX_ARTIFACT_BYTES,
-        )
+    raw, fd_path = read_checked_bytes(
+        file_path,
+        option="--file",
+        max_bytes=MAX_ARTIFACT_BYTES,
+        hint="; register large logs via `site tmp-ledger` instead",
+    )
 
     # Scan UTF-8 text (after stripping invisible chars) without mutating stored raw bytes.
     try:

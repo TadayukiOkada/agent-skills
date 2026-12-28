@@ -37,6 +37,7 @@ from .models import (
 from .security import (
     _confidential_command,
     check_confidential_paths,
+    checker_reasons,
     normalize_local_path,
     safe_git_env,
     sanitize_json_value,
@@ -1355,10 +1356,12 @@ def _check_publish_safe_for_promotion(doc_path: Path, classification: str) -> No
             doc_path=str(doc_path),
             classification=classification,
         )
-    if proc.returncode != 1:
+    # A checker that merely failed may also exit 1, so exit 1 counts as "not publishable" only
+    # together with a reason that places this document in a confidential location.
+    if proc.returncode != 1 or not any(r.startswith(("inside ", "matches ")) for r in checker_reasons(proc.stdout)):
         raise security_error(
             "E_CONFIDENTIALITY_BLOCKED",
-            f"publish confidentiality check returned unexpected exit {proc.returncode}; fail-closed refusal",
+            f"publish confidentiality check gave no clear answer (exit {proc.returncode}); fail-closed refusal",
         )
 
 

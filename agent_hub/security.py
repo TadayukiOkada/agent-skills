@@ -9,11 +9,12 @@ import posixpath
 import pwd
 import re
 import shlex
+import stat
 import subprocess
 from typing import Any
 
-from .errors import gpu_lease_error, security_error, storage_error, validation_error
-from .models import PATH_LIKE_SCOPES, SCOPE_TYPES
+from .errors import gpu_lease_error, not_found_error, security_error, storage_error, validation_error
+from .models import MAX_ARTIFACT_BYTES, PATH_LIKE_SCOPES, SCOPE_TYPES
 
 # Bidi / Trojan Source and zero-width characters stripped before scanning.
 _BIDI_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
@@ -373,6 +374,11 @@ def _confidential_command(purpose: str) -> list[str]:
     return [*base, "--for", "publish"]
 
 
+def checker_reasons(stdout: str) -> list[str]:
+    """Return the indented reason lines a checker prints under each path it blocks."""
+    return [line.strip() for line in stdout.splitlines() if line.startswith("  ") and line.strip()]
+
+
 def check_confidential_paths(
     paths: list[str],
     *,
@@ -420,7 +426,7 @@ def check_confidential_paths(
     if proc.returncode == 1 and mode == "reference" and purpose == "agents":
         # Inspect checker reasons: allow ONLY when every single blocked reason is strictly
         # 'contains <child>' (parent repo containing a local-only subdirectory like private/).
-        reason_lines = [line.strip() for line in proc.stdout.splitlines() if line.startswith("  ")]
+        reason_lines = checker_reasons(proc.stdout)
         if reason_lines and all(line.startswith("contains ") for line in reason_lines):
             return
 
@@ -430,6 +436,50 @@ def check_confidential_paths(
         paths=normalized,
         checker_exit=proc.returncode,
     )
+
+
+def _fd_real_path(fd: int, fallback: Path) -> str:
+    """Return the path an open descriptor refers to, so a swapped symlink cannot mislead a check."""
+    proc_link = Path(f"/proc/self/fd/{fd}")
+    if proc_link.exists():
+        try:
+            return os.readlink(proc_link)
+        except OSError:
+            pass
+    return os.path.realpath(fallback)
+
+
+def read_checked_bytes(raw_path: str, *, option: str, max_bytes: int, hint: str = "") -> tuple[bytes, str]:
+    """Read a file named by a CLI option, but only after its path passes the confidentiality check.
+
+    Returns the content and the resolved path that was checked.
+
+    Pipes and other special files are refused: they have no path to check. The opened descriptor
+    is what gets checked and read, so swapping a symlink in between cannot mislead the check.
+    """
+    src = Path(os.path.expanduser(raw_path))
+    if not src.exists():
+        raise not_found_error(f"{option} file not found: {raw_path}")
+    if not src.is_file():
+        raise validation_error(f"{option} must name a regular file: {raw_path}")
+    with open(src, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise validation_error(f"{option} must name a regular file: {raw_path}")
+        real_path = _fd_real_path(fh.fileno(), src)
+        check_confidential_paths([real_path], mode="content", purpose="agents")
+        raw = fh.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise validation_error(f"{option} file exceeds {max_bytes} bytes{hint}", max_bytes=max_bytes)
+    return raw, real_path
+
+
+def read_checked_text(raw_path: str, *, option: str) -> str:
+    """Read a UTF-8 text file through `read_checked_bytes`."""
+    raw, _ = read_checked_bytes(raw_path, option=option, max_bytes=MAX_ARTIFACT_BYTES)
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise validation_error(f"{option} file is not UTF-8 text: {raw_path}") from exc
 
 
 def frame_untrusted_text(text: str, *, provenance: str, flags: list[str]) -> str:

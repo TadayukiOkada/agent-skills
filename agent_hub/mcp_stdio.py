@@ -124,7 +124,7 @@ def _tool_specs() -> list[dict[str, Any]]:
         },
         {
             "name": "hub_task_transition",
-            "description": "Transition task state (enforces fencing and role matrix).",
+            "description": "Transition task state (enforces fencing and role matrix). actor_role admin needs the lease token while the lease is live.",
             "inputSchema": {
                 "type": "object",
                 "required": ["task_id", "to_status", "actor"],

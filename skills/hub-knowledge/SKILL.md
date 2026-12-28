@@ -55,7 +55,9 @@ site hub knowledge add --project <PROJECT> --kind finding \
 - Optionally link a canonical Markdown section with
   `--canonical-ref /path/to/doc.md --canonical-heading "Section Title"` to track
   section-level drift.
-- Never ingest secrets or `agents: local` files (`site confidential check --for agents`).
+- Never ingest secrets or `agents: local` files. `--body-file` and `--evidence-file` are
+  checked with `site confidential check --for agents` and refused if blocked; text passed
+  inline with `--body` cannot be checked, so never use it to get around a refusal.
   Even on local `pi`/`agentiac` workers, never copy or summarize `agents: local`
   content into the hub, because cloud agents (`claude`, `codex`, `agy`) read it.
 
